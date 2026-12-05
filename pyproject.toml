@@ -15,12 +15,16 @@ authors = [
 dependencies = [
     "neo4j>=5.0.0",
     "neo4j-graphrag>=1.6.0",
+    "neo4j-graphrag[openai]>=1.6.0",
     "python-dotenv>=1.0.0",
     "pydantic>=2.0.0",
     "fastapi>=0.110.0",
     "uvicorn>=0.29.0",
     "slack-bolt>=1.18.0",
     "requests>=2.31.0",
+    "langchain>=0.3.0",
+    "langchain-core>=0.3.0",
+    "langchain-openai>=0.3.0",
 ]
 
 [project.optional-dependencies]
