@@ -9,9 +9,11 @@ from neo4j_graphrag.llm import OpenAILLM
 from neo4j_graphrag.retrievers import VectorRetriever as GraphRAGVectorRetriever
 
 from graphqna.config import Settings, get_settings
+from graphqna.config.settings import DEFAULT_EMBEDDING_DIMENSIONS
 from graphqna.db import Neo4jDatabase
 from graphqna.models.response import QueryResponse, VectorQueryResult
 from graphqna.retrieval.base import BaseRetriever
+from graphqna.embeddings import require_dimensions
 
 logger = logging.getLogger(__name__)
 
@@ -19,27 +21,16 @@ logger = logging.getLogger(__name__)
 class CustomVectorRetriever(GraphRAGVectorRetriever):
     """Custom VectorRetriever that handles embeddings correctly."""
     
-    def __init__(self, *args, index_dimensions: int = 1536, **kwargs):
+    def __init__(
+        self, *args, index_dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS, **kwargs
+    ):
         """Initialize with index dimensions."""
         super().__init__(*args, **kwargs)
         self.index_dimensions = index_dimensions
-        
+
     def _get_embeddings(self, query_text=None, query_vector=None):
-        """Override to handle embedding dimensions."""
         if query_vector is not None:
-            # Truncate or pad to match index dimensions
-            current_dims = len(query_vector)
-            if current_dims > self.index_dimensions:
-                logger.warning(f"Truncating embedding from {current_dims} to {self.index_dimensions}")
-                return query_vector[:self.index_dimensions]
-            elif current_dims < self.index_dimensions:
-                logger.warning(f"Padding embedding from {current_dims} to {self.index_dimensions}")
-                padded = query_vector.copy()
-                padded.extend([0.0] * (self.index_dimensions - current_dims))
-                return padded
-            return query_vector
-        
-        # Otherwise, use the default implementation
+            return require_dimensions(query_vector, self.index_dimensions)
         return super()._get_embeddings(query_text, query_vector)
 
 
