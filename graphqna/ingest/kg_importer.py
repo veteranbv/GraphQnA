@@ -8,6 +8,7 @@ from neo4j import Result
 from graphqna.config import Settings, get_settings
 from graphqna.db import Neo4jDatabase
 from graphqna.ingest.kg_builder import KnowledgeGraph, Node, Relationship, Property
+from graphqna.labels import neo4j_label, neo4j_rel_type
 
 logger = logging.getLogger(__name__)
 
@@ -77,21 +78,16 @@ class KnowledgeGraphImporter:
         Returns:
             bool: True if successful, False otherwise
         """
-        # Convert properties to a dictionary
         properties = self._node_properties_to_dict(node, source_id)
-        
-        # Fix node type name - remove spaces and ensure valid format
-        node_type = self._format_node_type(node.type)
-        
-        # Create Cypher query for merge operation
-        query = f"""
-        MERGE (n:{node_type} {{id: $id}})
-        ON CREATE SET n += $properties
-        ON MATCH SET n += $properties
-        RETURN n
-        """
-        
+
         try:
+            node_type = neo4j_label(node.type)
+            query = f"""
+            MERGE (n:{node_type} {{id: $id}})
+            ON CREATE SET n += $properties
+            ON MATCH SET n += $properties
+            RETURN n
+            """
             with self.db.session() as session:
                 result = session.run(
                     query,
@@ -104,23 +100,7 @@ class KnowledgeGraphImporter:
         except Exception as e:
             logger.error(f"Error importing node {node.id}: {str(e)}")
             return False
-            
-    def _format_node_type(self, node_type: str) -> str:
-        """
-        Format node type to be Neo4j-compatible.
-        
-        Args:
-            node_type: Node type/label to format
-            
-        Returns:
-            str: Formatted node type
-        """
-        # Replace spaces with nothing to create CamelCase
-        if ' ' in node_type:
-            words = node_type.split()
-            return ''.join(word.capitalize() for word in words)
-        return node_type
-    
+
     def _import_relationship(self, rel: Relationship, source_id: Optional[str] = None) -> bool:
         """
         Import a relationship into Neo4j.
@@ -132,25 +112,20 @@ class KnowledgeGraphImporter:
         Returns:
             bool: True if successful, False otherwise
         """
-        # Convert properties to a dictionary
         properties = self._rel_properties_to_dict(rel, source_id)
-        
-        # Format node and relationship types to be Neo4j-compatible
-        source_type = self._format_node_type(rel.source.type)
-        target_type = self._format_node_type(rel.target.type)
-        rel_type = self._format_rel_type(rel.type)
-        
-        # Create Cypher query for merge operation
-        query = f"""
-        MATCH (source:{source_type} {{id: $source_id}})
-        MATCH (target:{target_type} {{id: $target_id}})
-        MERGE (source)-[r:{rel_type}]->(target)
-        ON CREATE SET r += $properties
-        ON MATCH SET r += $properties
-        RETURN r
-        """
-        
+
         try:
+            source_type = neo4j_label(rel.source.type)
+            target_type = neo4j_label(rel.target.type)
+            rel_type = neo4j_rel_type(rel.type)
+            query = f"""
+            MATCH (source:{source_type} {{id: $source_id}})
+            MATCH (target:{target_type} {{id: $target_id}})
+            MERGE (source)-[r:{rel_type}]->(target)
+            ON CREATE SET r += $properties
+            ON MATCH SET r += $properties
+            RETURN r
+            """
             with self.db.session() as session:
                 result = session.run(
                     query,
@@ -164,22 +139,7 @@ class KnowledgeGraphImporter:
         except Exception as e:
             logger.error(f"Error importing relationship from {rel.source.id} to {rel.target.id}: {str(e)}")
             return False
-            
-    def _format_rel_type(self, rel_type: str) -> str:
-        """
-        Format relationship type to be Neo4j-compatible.
-        
-        Args:
-            rel_type: Relationship type to format
-            
-        Returns:
-            str: Formatted relationship type
-        """
-        # Convert to uppercase and replace spaces with underscores
-        if ' ' in rel_type:
-            return rel_type.replace(' ', '_').upper()
-        return rel_type.upper()
-    
+
     def _node_properties_to_dict(self, node: Node, source_id: Optional[str] = None) -> Dict[str, Any]:
         """
         Convert node properties to a dictionary.
