@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from langchain_openai import ChatOpenAI
 
 from graphqna.config import Settings, get_settings
+from graphqna.labels import neo4j_label, neo4j_rel_type
 
 logger = logging.getLogger(__name__)
 
@@ -129,9 +130,10 @@ class KnowledgeGraphBuilder:
             # Invoke the LLM with structured output
             result = self.llm.with_structured_output(Schema).invoke(messages)
             
-            # Format the labels and relationship types
-            formatted_labels = [self._format_node_label(label) for label in result.labels]
-            formatted_rel_types = [self._format_rel_type(rel_type) for rel_type in result.relationshipTypes]
+            formatted_labels = [neo4j_label(label) for label in result.labels]
+            formatted_rel_types = [
+                neo4j_rel_type(rel_type) for rel_type in result.relationshipTypes
+            ]
             
             # Create a new schema with the formatted types
             formatted_schema = Schema(
@@ -146,44 +148,7 @@ class KnowledgeGraphBuilder:
             logger.error(f"Error detecting schema: {str(e)}")
             # Return a minimal default schema
             return Schema(labels=["Entity"], relationshipTypes=["RELATES_TO"])
-            
-    def _format_node_label(self, label: str) -> str:
-        """
-        Format a node label to be Neo4j-compatible.
-        
-        Args:
-            label: The node label to format
-            
-        Returns:
-            str: Formatted node label
-        """
-        if ' ' in label:
-            # Convert "Technical Sales Process" to "TechnicalSalesProcess"
-            return ''.join(word.capitalize() for word in label.split())
-        
-        # Ensure the label starts with an uppercase letter
-        if label and label[0].islower():
-            return label[0].upper() + label[1:]
-            
-        return label
-        
-    def _format_rel_type(self, rel_type: str) -> str:
-        """
-        Format a relationship type to be Neo4j-compatible.
-        
-        Args:
-            rel_type: The relationship type to format
-            
-        Returns:
-            str: Formatted relationship type
-        """
-        if ' ' in rel_type:
-            # Convert "Has Access Method" to "HAS_ACCESS_METHOD"
-            return '_'.join(word.upper() for word in rel_type.split())
-        
-        # Ensure the relationship type is all uppercase
-        return rel_type.upper()
-    
+
     def extract_knowledge_graph(self, text: str, schema: Optional[Schema] = None) -> KnowledgeGraph:
         """
         Extract knowledge graph from text.
