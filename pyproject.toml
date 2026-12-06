@@ -33,7 +33,7 @@ dev = [
 ]
 
 [project.scripts]
-graphqna = "scripts.cli:main"
+graphqna = "graphqna.cli.main:main"
 
 [tool.isort]
 profile = "black"
@@ -49,6 +49,9 @@ warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
+
+[tool.setuptools.packages.find]
+include = ["graphqna*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
