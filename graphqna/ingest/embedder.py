@@ -9,6 +9,7 @@ from neo4j_graphrag.embeddings import OpenAIEmbeddings
 from graphqna.config import Settings, get_settings
 from graphqna.db import Neo4jDatabase, VectorIndex
 from graphqna.models.document import Document, DocumentChunk
+from graphqna.embeddings import require_dimensions
 
 logger = logging.getLogger(__name__)
 
@@ -129,30 +130,8 @@ class ChunkEmbedder:
         return embedding
         
     def embed_query(self, query: str) -> List[float]:
-        """
-        Create an embedding for a query string.
-        
-        Args:
-            query: Query text to embed
-            
-        Returns:
-            Vector embedding truncated to the correct dimensions
-        """
-        # Get raw embedding
         embedding = self.embedder.embed_query(query)
-        
-        # Truncate or pad embedding to match expected dimensions
-        expected_dimensions = self.settings.vector.dimensions
-        current_dimensions = len(embedding)
-        
-        if current_dimensions > expected_dimensions:
-            logger.warning(f"Truncating embedding from {current_dimensions} to {expected_dimensions} dimensions")
-            embedding = embedding[:expected_dimensions]
-        elif current_dimensions < expected_dimensions:
-            logger.warning(f"Padding embedding from {current_dimensions} to {expected_dimensions} dimensions")
-            embedding.extend([0.0] * (expected_dimensions - current_dimensions))
-        
-        return embedding
+        return require_dimensions(embedding, self.settings.vector.dimensions)
         
     def store_document_embeddings(self, document: Document) -> Dict[str, Any]:
         """

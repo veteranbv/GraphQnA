@@ -14,6 +14,9 @@ from pydantic import BaseModel, Field, validator
 # Load environment variables
 load_dotenv()
 
+DEFAULT_EMBEDDING_MODEL = "text-embedding-3-large"
+DEFAULT_EMBEDDING_DIMENSIONS = 3072
+
 # Project paths
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 DATA_DIR = BASE_DIR / "data"
@@ -80,7 +83,7 @@ class LLMSettings(BaseModel):
     api_key: str = Field(..., description="OpenAI API key")
     model: str = Field("gpt-4o", description="LLM model name")
     embedding_model: str = Field(
-        "text-embedding-3-large", description="Embedding model name"
+        DEFAULT_EMBEDDING_MODEL, description="Embedding model name"
     )
     temperature: float = Field(0.0, description="LLM temperature")
     max_tokens: int = Field(2000, description="Maximum tokens for LLM response")
@@ -91,7 +94,9 @@ class VectorSettings(BaseModel):
 
     index_name: str = Field("document-chunks", description="Vector index name")
     embedding_property: str = Field("embedding", description="Embedding property name")
-    dimensions: int = Field(1536, description="Embedding dimensions")
+    dimensions: int = Field(
+        DEFAULT_EMBEDDING_DIMENSIONS, description="Embedding dimensions"
+    )
     similarity_function: str = Field("cosine", description="Similarity function")
 
 
@@ -146,7 +151,7 @@ class Settings(BaseModel):
         default_factory=lambda: LLMSettings(
             api_key=os.getenv("OPENAI_API_KEY", ""),
             model=os.getenv("LLM_MODEL", "gpt-4o"),
-            embedding_model=os.getenv("EMBEDDING_MODEL", "text-embedding-3-large"),
+            embedding_model=os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
             temperature=float(os.getenv("LLM_TEMPERATURE", "0.0")),
             max_tokens=int(os.getenv("LLM_MAX_TOKENS", "2000")),
         )
@@ -157,7 +162,9 @@ class Settings(BaseModel):
         default_factory=lambda: VectorSettings(
             index_name=os.getenv("VECTOR_INDEX_NAME", "document-chunks"),
             embedding_property=os.getenv("EMBEDDING_PROPERTY", "embedding"),
-            dimensions=int(os.getenv("EMBEDDING_DIMENSIONS", "1536")),
+            dimensions=int(
+                os.getenv("EMBEDDING_DIMENSIONS", str(DEFAULT_EMBEDDING_DIMENSIONS))
+            ),
             similarity_function=os.getenv("SIMILARITY_FUNCTION", "cosine"),
         )
     )
