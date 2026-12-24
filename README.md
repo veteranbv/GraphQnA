@@ -140,7 +140,7 @@ Documents are processed through a multi-stage pipeline:
      - Save the connection URI, username, and password
 
    - For self-hosted Neo4j:
-     - Install Neo4j (version 5.0+)
+     - Install Neo4j (version 5.18.1 or newer)
      - Install [APOC Core](https://neo4j.com/docs/apoc/current/installation/): move its jar from the `labs` folder to `plugins` and restart Neo4j. Ingestion needs it. AuraDB already has it.
      - Configure authentication
 
@@ -155,7 +155,8 @@ Documents are processed through a multi-stage pipeline:
    NEO4J_DATABASE=neo4j
    OPENAI_API_KEY=your-openai-api-key
    GRAPHQNA_API_KEY=your-api-key
-   EMBEDDING_DIMENSIONS=3072  # For text-embedding-3-large
+   # For text-embedding-3-large
+   EMBEDDING_DIMENSIONS=3072
    ```
 
    `GRAPHQNA_API_KEY` protects the REST API. `./secure_deploy.sh --new-key` makes a key.
@@ -290,8 +291,8 @@ python -m graphqna query "What are the key features?" --context
 # Process multiple questions
 python -m graphqna query --file path/to/questions.txt
 
-# Save responses to files
-python -m graphqna query --file questions.txt --output-dir output/results
+# Save the responses to a JSON file
+python -m graphqna query --file questions.txt --output output/results.json
 ```
 
 ### Interactive Mode
@@ -312,9 +313,9 @@ In interactive mode:
 
 ### Retrieval Methods
 
-- **hybrid** (default): Automatically selects the best method
+- **hybrid** (default of the API): Automatically selects the best method
 - **vector**: Pure vector similarity search
-- **graphrag**: Neo4j's GraphRAG framework
+- **graphrag** (default of the command line and the Slack bot): Neo4j's GraphRAG framework
 - **kg**: Knowledge graph query generation
 - **enhanced_kg**: Schema-guided Cypher generation
 

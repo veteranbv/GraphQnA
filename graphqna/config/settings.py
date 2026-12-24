@@ -183,7 +183,7 @@ class Settings(BaseModel):
 
     # Logging
     log_level: LogLevel = Field(
-        default=os.getenv("LOG_LEVEL", "INFO"), description="Log level"
+        default=os.getenv("LOG_LEVEL", "INFO").upper(), description="Log level"
     )
 
     # Domain metadata

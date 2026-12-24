@@ -456,8 +456,8 @@ class Neo4jDatabase:
                 if rel_type:
                     rel_counts[rel_type] = record.get("count", 0)
             
-            # Calculate totals
-            total_nodes = sum(node_counts.values())
+            # Calculate totals. A node with two labels is one node.
+            total_nodes = sum(record.get("count", 0) for record in node_results)
             total_relationships = sum(rel_counts.values())
             
             return {

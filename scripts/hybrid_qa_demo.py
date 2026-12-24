@@ -13,6 +13,7 @@ from pathlib import Path
 # Add the project root to the Python path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from graphqna.config import get_settings
 from graphqna.retrieval import RetrievalService, RetrievalMethod
 from graphqna.retrieval.hybrid_retriever import HybridRetriever, QueryClassifier, QueryType
 from graphqna.models.response import QueryResponse
