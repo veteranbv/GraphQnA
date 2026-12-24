@@ -16,6 +16,10 @@ from graphqna.sources import plain
 
 logger = logging.getLogger(__name__)
 
+# The model gets at least this many rows, and more as long as they fit in the characters
+MIN_ROWS = 10
+MAX_ROW_CHARACTERS = 20_000
+
 
 class EnhancedKGRetriever(BaseRetriever):
     """
@@ -109,7 +113,7 @@ class EnhancedKGRetriever(BaseRetriever):
             List of retrieved data
         """
         # Generate a Cypher query
-        cypher = self._generate_cypher(query)
+        cypher, _ = self._get_cypher(query)
 
         if not cypher or cypher.strip() == "UNKNOWN":
             logger.warning(f"Could not generate Cypher query for: {query}")
@@ -123,6 +127,22 @@ class EnhancedKGRetriever(BaseRetriever):
             logger.error(f"Generated query: {cypher}")
             return []
 
+    def _get_cypher(self, query: str) -> Tuple[str, Optional[Exception]]:
+        """
+        Get the Cypher query of the model, or one that looks for the keywords.
+
+        Args:
+            query: Natural language query
+
+        Returns:
+            Tuple of (Cypher query or UNKNOWN, error of the model)
+        """
+        try:
+            return self._generate_cypher(query), None
+        except Exception as e:
+            logger.error(f"Error generating Cypher query: {str(e)}")
+            return self._build_fallback_query(query), e
+
     def _generate_cypher(self, query: str) -> str:
         """
         Generate a Cypher query from a natural language query.
@@ -131,76 +151,72 @@ class EnhancedKGRetriever(BaseRetriever):
             query: Natural language query
 
         Returns:
-            str: Cypher query or UNKNOWN if generation fails
+            str: Cypher query, or UNKNOWN if the model does not know one
         """
-        try:
-            # Filter out system node labels
-            filtered_labels = [
-                label for label in self.node_labels
-                if label not in ["Chunk", "Document"] and not label.startswith("__")
-            ]
+        # Filter out system node labels
+        filtered_labels = [
+            label for label in self.node_labels
+            if label not in ["Chunk", "Document"] and not label.startswith("__")
+        ]
 
-            # Filter out system relationship types
-            filtered_rel_types = [
-                rel_type for rel_type in self.relationship_types
-                if not rel_type.startswith("__")
-            ]
+        # Filter out system relationship types
+        filtered_rel_types = [
+            rel_type for rel_type in self.relationship_types
+            if not rel_type.startswith("__")
+        ]
 
-            # Format node labels and relationship types for the prompt
-            node_labels_str = ", ".join([f"(:{label})" for label in filtered_labels])
-            rel_types_str = ", ".join([f"-[:{rel_type}]->" for rel_type in filtered_rel_types])
+        # Format node labels and relationship types for the prompt
+        node_labels_str = ", ".join([f"(:{label})" for label in filtered_labels])
+        rel_types_str = ", ".join([f"-[:{rel_type}]->" for rel_type in filtered_rel_types])
 
-            # Get the cypher generation prompt from domain_prompts
-            if "kg_cypher_generation" in self.domain_prompts:
-                prompt_template = self.domain_prompts["kg_cypher_generation"]
-            else:
-                # Fallback to a basic prompt if not defined in domain config
-                prompt_template = """
-                You are an expert in writing Cypher queries for Neo4j and a knowledge assistant.
-                
-                Your task is to convert the user's question into a Cypher query that queries a Neo4j database of knowledge.
-                
-                The knowledge graph has the following node types:
-                {node_labels_str}
-                
-                Relationship types include:
-                {rel_types_str}
-                
-                IMPORTANT: Generate a Cypher query that would find the answer to the user's question.
-                ONLY output the Cypher query without any explanation.
-                Always start your query with a valid Cypher keyword like MATCH, RETURN or CALL.
-                If you don't know how to convert the question to a Cypher query, respond with "UNKNOWN".
-                
-                Question: {query}
-                
-                Cypher Query:
-                """
+        # Get the cypher generation prompt from domain_prompts
+        if "kg_cypher_generation" in self.domain_prompts:
+            prompt_template = self.domain_prompts["kg_cypher_generation"]
+        else:
+            # Fallback to a basic prompt if not defined in domain config
+            prompt_template = """
+            You are an expert in writing Cypher queries for Neo4j and a knowledge assistant.
             
-            # Format the prompt template with context
-            prompt = prompt_template.format(
-                domain_name=self.domain_name,
-                node_labels_str=node_labels_str,
-                rel_types_str=rel_types_str,
-                query=query
-            )
+            Your task is to convert the user's question into a Cypher query that queries a Neo4j database of knowledge.
+            
+            The knowledge graph has the following node types:
+            {node_labels_str}
+            
+            Relationship types include:
+            {rel_types_str}
+            
+            IMPORTANT: Generate a Cypher query that would find the answer to the user's question.
+            ONLY output the Cypher query without any explanation.
+            Always start your query with a valid Cypher keyword like MATCH, RETURN or CALL.
+            If you don't know how to convert the question to a Cypher query, respond with "UNKNOWN".
+            
+            Question: {query}
+            
+            Cypher Query:
+            """
+        
+        # Format the prompt template with context
+        prompt = prompt_template.format(
+            domain_name=self.domain_name,
+            node_labels_str=node_labels_str,
+            rel_types_str=rel_types_str,
+            query=query
+        )
 
-            # Generate the cypher query
-            result = self.llm.invoke(prompt)
-            cypher = result.content.strip()
+        # Generate the cypher query
+        result = self.llm.invoke(prompt)
+        cypher = result.content.strip()
 
-            # Remove any markdown code block markers
-            if cypher.startswith("```cypher"):
-                cypher = cypher[8:]
-            if cypher.startswith("```"):
-                cypher = cypher[3:]
-            if cypher.endswith("```"):
-                cypher = cypher[:-3]
+        # Remove any markdown code block markers
+        if cypher.startswith("```cypher"):
+            cypher = cypher[8:]
+        if cypher.startswith("```"):
+            cypher = cypher[3:]
+        if cypher.endswith("```"):
+            cypher = cypher[:-3]
 
-            # Clean and validate the query
-            return self._clean_and_validate_cypher(cypher.strip())
-        except Exception as e:
-            logger.error(f"Error generating Cypher query: {str(e)}")
-            return self._build_fallback_query(query)
+        # Clean and validate the query
+        return self._clean_and_validate_cypher(cypher.strip())
 
     def _clean_and_validate_cypher(self, cypher: str) -> str:
         """
@@ -337,7 +353,7 @@ class EnhancedKGRetriever(BaseRetriever):
 
         try:
             # Generate a Cypher query
-            cypher = self._generate_cypher(query)
+            cypher, model_error = self._get_cypher(query)
 
             if not cypher or cypher.strip() == "UNKNOWN":
                 # Get domain-specific "not applicable" message
@@ -353,7 +369,7 @@ class EnhancedKGRetriever(BaseRetriever):
                 return QueryResponse(
                     query=query,
                     answer=not_applicable_msg,
-                    retrieval_method="kg",
+                    retrieval_method="enhanced_kg",
                     query_time=time.time() - start_time,
                     context=KnowledgeGraphQueryResult(
                         query="",
@@ -366,6 +382,8 @@ class EnhancedKGRetriever(BaseRetriever):
 
             # Execute the query and get results
             results = plain(self._execute_cypher(cypher))
+            if model_error and not results:
+                raise model_error
 
             # Generate answer from results
             answer = self._generate_answer(query, results, cypher)
@@ -387,7 +405,7 @@ class EnhancedKGRetriever(BaseRetriever):
             return QueryResponse(
                 query=query,
                 answer=answer,
-                retrieval_method="kg",
+                retrieval_method="enhanced_kg",
                 query_time=response_time,
                 context=kg_result,
                 metadata={"cypher": cypher, "results": results},
@@ -398,20 +416,11 @@ class EnhancedKGRetriever(BaseRetriever):
             # Calculate response time even for errors
             response_time = time.time() - start_time
 
-            # Get domain-specific "not applicable" message
-            not_applicable_msg = self.domain_prompts.get(
-                "not_applicable", 
-                f"Not applicable: This information is not available in the {self.domain_name} knowledge base. Please verify this information in the {self.domain_name} documentation for the most up-to-date details."
-            )
-            
-            # Format the message with domain name
-            not_applicable_msg = not_applicable_msg.format(domain_name=self.domain_name)
-            
-            # Return a generic error response
+            # Return error response
             return QueryResponse(
                 query=query,
-                answer=not_applicable_msg,
-                retrieval_method="kg",
+                answer=f"Error retrieving answer: {str(e)}",
+                retrieval_method="enhanced_kg",
                 query_time=response_time,
                 context=KnowledgeGraphQueryResult(
                     query=cypher if 'cypher' in locals() else "",
@@ -448,8 +457,10 @@ class EnhancedKGRetriever(BaseRetriever):
                     entities.append(entity)
                 elif isinstance(value, str) and key.endswith("name"):
                     # Try to create an entity from a name property
+                    # "f.name" only has the variable of the query, not the label
+                    label = key.removesuffix("name").rstrip("_").capitalize()
                     entity = Entity(
-                        labels=[key.replace("name", "").capitalize() or "Entity"],
+                        labels=["Entity" if "." in label or not label else label],
                         properties={"name": value},
                         node_id=None
                     )
@@ -482,14 +493,23 @@ class EnhancedKGRetriever(BaseRetriever):
                 return f"Not applicable: This information is not available in the {self.domain_name} knowledge base. Please verify this information in the {self.domain_name} documentation for the most up-to-date details."
 
         # Build the context for the LLM
-        context = "Knowledge Graph Results:\n"
-
-        # Format results as JSON-like text
-        for i, record in enumerate(results[:10]):  # Limit to first 10 results
-            context += f"Result {i+1}:\n"
+        rows = []
+        characters = 0
+        for i, record in enumerate(results):
+            row = f"Result {i+1}:\n"
             for key, value in record.items():
-                context += f"  {key}: {value}\n"
-            context += "\n"
+                row += f"  {key}: {value}\n"
+            characters += len(row)
+            if i >= MIN_ROWS and characters > MAX_ROW_CHARACTERS:
+                break
+            rows.append(row)
+
+        context = "Knowledge Graph Results:\n" + "\n".join(rows) + "\n"
+        if len(rows) < len(results):
+            context += (
+                f"These are only the first {len(rows)} of {len(results)} results. "
+                "Say in the answer that it is not complete.\n"
+            )
 
         # Get the answer generation prompt from domain_prompts
         if "kg_answer_generation" in self.domain_prompts:
@@ -517,13 +537,4 @@ class EnhancedKGRetriever(BaseRetriever):
         )
 
         # Generate answer with LLM
-        try:
-            answer = self.llm.invoke(prompt)
-            return answer.content.strip()
-        except Exception as e:
-            logger.error(f"Error generating answer from KG results: {str(e)}")
-            # Use domain-specific "not applicable" message for errors
-            if "not_applicable" in self.domain_prompts:
-                return self.domain_prompts["not_applicable"].format(domain_name=self.domain_name)
-            else:
-                return f"Not applicable: This information is not available in the {self.domain_name} knowledge base. Please verify this information in the {self.domain_name} documentation for the most up-to-date details."
+        return self.llm.invoke(prompt).content.strip()
