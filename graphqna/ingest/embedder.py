@@ -68,7 +68,9 @@ class ChunkEmbedder:
         
         # Add embeddings to chunks
         for i, embedding in enumerate(embeddings):
-            document.chunks[i].embedding = embedding
+            document.chunks[i].embedding = require_dimensions(
+                embedding, self.settings.vector.dimensions
+            )
             
         logger.info(f"Generated embeddings for {len(embeddings)} chunks")
         return document
@@ -100,8 +102,11 @@ class ChunkEmbedder:
                 
             # Wait for all tasks to complete
             for chunk, task in tasks:
-                embedding = await task
-                chunk.embedding = embedding
+                # Neo4j stores a vector of another length but never indexes it,
+                # so the chunk could not be found.
+                chunk.embedding = require_dimensions(
+                    await task, self.settings.vector.dimensions
+                )
                 
             logger.info(f"Embedded batch of {len(batch)} chunks")
             
@@ -244,6 +249,19 @@ class ChunkEmbedder:
         
         logger.info(f"Stored {chunks_created} chunks with {chunks_with_embeddings} embeddings for document {document_id}")
         
+        total = len(document.chunks)
+        if chunks_with_embeddings != total:
+            return {
+                "status": "error",
+                "message": (
+                    f"Only {chunks_with_embeddings} of {total} chunks were stored "
+                    "with an embedding. The others cannot be found by a search."
+                ),
+                "document_id": document_id,
+                "chunks_created": chunks_created,
+                "chunks_with_embeddings": chunks_with_embeddings,
+            }
+
         return {
             "status": "success",
             "document_id": document_id,
