@@ -3,9 +3,10 @@
 import argparse
 import asyncio
 import logging
+import shutil
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Tuple
 
 from graphqna.config import get_settings
 from graphqna.ingest import IngestionPipeline
@@ -123,8 +124,6 @@ def execute(args: argparse.Namespace) -> int:
     pipeline = IngestionPipeline()
     
     # Process files
-    success_count = 0
-    error_count = 0
     total_files = len(files_to_process)
     
     print(f"Processing {total_files} files...")
@@ -139,39 +138,9 @@ def execute(args: argparse.Namespace) -> int:
             print(f"Error clearing database: {str(e)}")
             return 1
     
-    # Process files in batches
-    batch_size = args.batch_size
-    for i in range(0, len(files_to_process), batch_size):
-        batch = files_to_process[i:i+batch_size]
-        
-        print(f"\nProcessing batch {i//batch_size + 1}/{(len(files_to_process)+batch_size-1)//batch_size}...")
-        
-        # Process batch
-        batch_results = asyncio.run(process_batch(pipeline, batch, args))
-        
-        # Count results
-        for result in batch_results:
-            if result["status"] == "success":
-                success_count += 1
-                
-                # Move to processed directory if requested
-                if args.move_processed:
-                    try:
-                        source_path = result["file_path"]
-                        processed_dir = settings.data_dir / "processed"
-                        processed_dir.mkdir(exist_ok=True)
-                        
-                        # Create target path
-                        target_path = processed_dir / source_path.name
-                        
-                        # Copy file to processed directory
-                        import shutil
-                        shutil.copy2(source_path, target_path)
-                        print(f"Copied {source_path.name} to processed directory")
-                    except Exception as e:
-                        print(f"Error moving file to processed directory: {str(e)}")
-            else:
-                error_count += 1
+    success_count, error_count = asyncio.run(
+        process_batches(pipeline, files_to_process, args, settings.data_dir / "processed")
+    )
     
     # Print summary
     print("\n===== Ingestion Summary =====")
@@ -202,6 +171,64 @@ def execute(args: argparse.Namespace) -> int:
         print(f"Error getting database statistics: {str(e)}")
     
     return 0 if error_count == 0 else 1
+
+
+async def process_batches(
+    pipeline: IngestionPipeline,
+    files: List[Path],
+    args: argparse.Namespace,
+    processed_dir: Path,
+) -> Tuple[int, int]:
+    """
+    Process all files, one batch after the other.
+    
+    All batches must share one event loop. The model client of the pipeline
+    keeps its connections open, and they only work in the loop that made them.
+    
+    Args:
+        pipeline: The ingestion pipeline
+        files: List of files to process
+        args: The parsed arguments
+        processed_dir: Where processed files are copied to if requested
+        
+    Returns:
+        Number of files that were processed and number of files that failed
+    """
+    success_count = 0
+    error_count = 0
+    batch_size = args.batch_size
+    
+    for i in range(0, len(files), batch_size):
+        batch = files[i:i+batch_size]
+        
+        print(f"\nProcessing batch {i//batch_size + 1}/{(len(files)+batch_size-1)//batch_size}...")
+        
+        # Process batch
+        batch_results = await process_batch(pipeline, batch, args)
+        
+        # Count results
+        for result in batch_results:
+            if result["status"] == "success":
+                success_count += 1
+                
+                # Move to processed directory if requested
+                if args.move_processed:
+                    try:
+                        source_path = result["file_path"]
+                        processed_dir.mkdir(exist_ok=True)
+                        
+                        # Create target path
+                        target_path = processed_dir / source_path.name
+                        
+                        # Copy file to processed directory
+                        shutil.copy2(source_path, target_path)
+                        print(f"Copied {source_path.name} to processed directory")
+                    except Exception as e:
+                        print(f"Error moving file to processed directory: {str(e)}")
+            else:
+                error_count += 1
+    
+    return success_count, error_count
 
 
 async def process_batch(

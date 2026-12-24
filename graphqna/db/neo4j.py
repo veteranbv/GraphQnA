@@ -353,8 +353,9 @@ class Neo4jDatabase:
 
                 logger.info(f"Found {node_count} nodes and {rel_count} relationships to delete.")
 
-                # Delete all data
-                session.run("MATCH (n) DETACH DELETE n")
+                # Delete all data. The count below uses another session, which
+                # sees the old nodes until the server has finished this query.
+                session.run("MATCH (n) DETACH DELETE n").consume()
 
                 # Verify deletion
                 remaining = self.count_nodes()
