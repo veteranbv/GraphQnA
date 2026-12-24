@@ -28,6 +28,11 @@ class DocumentChunker:
         self.settings = settings or get_settings()
         self.chunk_size = self.settings.chunking.chunk_size
         self.chunk_overlap = self.settings.chunking.chunk_overlap
+        if not 0 <= self.chunk_overlap < self.chunk_size:
+            raise ValueError(
+                f"CHUNK_OVERLAP ({self.chunk_overlap}) must be at least 0 and "
+                f"smaller than CHUNK_SIZE ({self.chunk_size})."
+            )
 
     def chunk_document(self, document: Document) -> Document:
         """
@@ -72,6 +77,9 @@ class DocumentChunker:
             # Use simple chunking by character count
             chunk_segments = self._create_simple_chunks(text)
             
+        # A blank chunk has nothing to search for, and DocumentChunk rejects it
+        chunk_segments = [segment for segment in chunk_segments if segment[0].strip()]
+
         # Convert segments to DocumentChunk objects
         for i, (chunk_text, start_char, end_char) in enumerate(chunk_segments):
             chunk = DocumentChunk(
@@ -105,7 +113,7 @@ class DocumentChunker:
         sections = _split_by_headings(text)
         
         current_chunk = ""
-        current_start = 0
+        current_start = sections[0][1]
         
         for section_text, section_start, section_end in sections:
             # If adding this section would exceed chunk size, finish the current chunk
@@ -128,8 +136,11 @@ class DocumentChunker:
                 # Add the chunk
                 chunks.append((current_chunk[:split_point], current_start, current_start + split_point))
                 
-                # Start new chunk with overlap
-                overlap_start = max(0, split_point - self.chunk_overlap)
+                # Start new chunk with overlap. A split point inside the
+                # overlap would start the same chunk again, so skip the overlap.
+                overlap_start = split_point - self.chunk_overlap
+                if overlap_start <= 0:
+                    overlap_start = split_point
                 current_chunk = current_chunk[overlap_start:]
                 current_start = current_start + overlap_start
         
@@ -202,6 +213,10 @@ def _split_by_headings(text: str) -> List[Tuple[str, int, int]]:
     
     # Create sections based on heading positions
     sections = []
+    
+    # Keep the text before the first heading
+    if text[:heading_matches[0]].strip():
+        sections.append((text[:heading_matches[0]], 0, heading_matches[0]))
     
     for i, start_pos in enumerate(heading_matches):
         # Determine the end position of this section
