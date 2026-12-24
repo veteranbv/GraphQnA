@@ -80,9 +80,10 @@ class VectorRetriever(BaseRetriever):
         index_query = """
         SHOW VECTOR INDEXES
         YIELD name, labelsOrTypes, properties, options
-        WHERE labelsOrTypes CONTAINS $label
-          AND properties CONTAINS $property
+        WHERE $label IN labelsOrTypes
+          AND $property IN properties
         RETURN name, labelsOrTypes, properties, options
+        ORDER BY name = $index_name DESC, name
         """
         
         index_dimensions = self.settings.vector.dimensions
@@ -92,7 +93,8 @@ class VectorRetriever(BaseRetriever):
                 result = session.run(
                     index_query, 
                     label=chunk_label, 
-                    property=embedding_property
+                    property=embedding_property,
+                    index_name=index_name,
                 ).data()
                 
                 if result and len(result) > 0:
