@@ -3,7 +3,7 @@
 import logging
 import os
 import re
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from dotenv import load_dotenv
 
@@ -183,6 +183,13 @@ def format_slack_message(response: Dict[str, Any]) -> Dict[str, Any]:
     return {"blocks": blocks}
 
 
+def mentions_user(text: Optional[str], user_id: Optional[str]) -> bool:
+    """Check whether a Slack message mentions a user."""
+    if not text or not user_id:
+        return False
+    return re.search(rf"<@{re.escape(user_id)}(\|[^>]*)?>", text) is not None
+
+
 # Event handlers
 @app.event("app_mention")
 def handle_app_mention(event, say, client):
@@ -243,7 +250,7 @@ def handle_app_mention(event, say, client):
 
 
 @app.event("message")
-def handle_all_messages(event, say, client):
+def handle_all_messages(event, say, client, context):
     """Handle all messages, routing to appropriate handlers based on channel type."""
     logger.info(f"Received message event with subtype: {event.get('subtype')}")
 
@@ -270,6 +277,11 @@ def handle_all_messages(event, say, client):
         logger.info("Routing to direct message handler")
         handle_direct_message(event, say)
     elif channel_type in ["channel", "group"]:
+        # Slack sends a mention as an app_mention event as well, and
+        # handle_app_mention answers it. Do not answer it twice.
+        if mentions_user(event.get("text"), context.bot_user_id):
+            logger.info("Skipping mention, the app_mention handler answers it")
+            return
         logger.info("Routing to channel message handler")
         handle_channel_message(event, say, client)
     else:
