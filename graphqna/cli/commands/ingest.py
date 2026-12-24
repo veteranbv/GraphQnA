@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Tuple
 
 from graphqna.config import get_settings
 from graphqna.ingest import IngestionPipeline
+from graphqna.models import Document
 
 logger = logging.getLogger(__name__)
 
@@ -101,8 +102,8 @@ def execute(args: argparse.Namespace) -> int:
             print(f"No files matching pattern '{pattern}' found in {dir_path}")
             return 1
     
-    # Skip files that have been processed if requested
-    if args.skip_existing:
+    # Skip files that have been processed if requested. A cleared database needs them again.
+    if args.skip_existing and not args.clear:
         processed_dir = settings.data_dir / "processed"
         processed_files = set()
         if processed_dir.exists():
@@ -120,6 +121,19 @@ def execute(args: argparse.Namespace) -> int:
     # Sort files by modification time (newest first)
     files_to_process.sort(key=lambda f: f.stat().st_mtime, reverse=True)
     
+    # A file that cannot be read must not cost the documents that are there
+    if args.clear:
+        unreadable = 0
+        for file_path in files_to_process:
+            try:
+                Document.from_file(file_path)
+            except Exception as e:
+                print(f"❌ {file_path.name}: {str(e)}")
+                unreadable += 1
+        if unreadable:
+            print(f"Error: {unreadable} of {len(files_to_process)} files cannot be read. The database was not cleared.")
+            return 1
+    
     # Create ingestion pipeline
     pipeline = IngestionPipeline()
     
@@ -129,7 +143,7 @@ def execute(args: argparse.Namespace) -> int:
     print(f"Processing {total_files} files...")
     
     # Clear database if requested (only once)
-    if args.clear and files_to_process:
+    if args.clear:
         try:
             print("Clearing database...")
             pipeline.db.clear_database()

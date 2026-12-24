@@ -107,7 +107,7 @@ The ingestion process creates a rich knowledge graph with entities and relations
 
 Documents are processed through a multi-stage pipeline:
 
-1. **Document Loading**: Support for various formats (markdown, PDF, etc.)
+1. **Document Loading**: Markdown, plain text, HTML and JSON files (UTF-8)
 2. **Chunking**: Text is split into manageable chunks
 3. **Embedding**: Chunks are embedded using OpenAI models
 4. **Schema Detection**: LLM identifies entity and relationship types
@@ -483,6 +483,9 @@ python -m graphqna test --output output/test_results.json
 
 # Show detailed information
 python -m graphqna test --verbose
+
+# Clear the database and ingest data/raw again first (asks before it does, unless you add --force)
+python -m graphqna test --rebuild
 ```
 
 #### Domain-Specific Testing

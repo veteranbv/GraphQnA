@@ -156,3 +156,24 @@ def test_the_builder_uses_the_model_from_the_settings(ingest):
     builder = ingest.kg_builder.KnowledgeGraphBuilder
     assert builder(settings=SETTINGS).llm.model == "model-from-settings"
     assert builder(settings=SETTINGS, model="other").llm.model == "other"
+
+
+@pytest.mark.parametrize("name, cleared", [("a.md", ["cleared"]), ("a.pdf", []), ("missing.md", [])])
+def test_the_database_is_cleared_only_for_a_file_that_can_be_read(ingest, tmp_path, name, cleared):
+    (tmp_path / "a.md").write_text("stoneware")
+    (tmp_path / "a.pdf").write_text("stoneware")
+    events = []
+    pipeline = object.__new__(ingest.pipeline.IngestionPipeline)
+    pipeline.db = SimpleNamespace(clear_database=lambda: events.append("cleared"))
+
+    async def process(document, advanced_kg):
+        events.append(document.text)
+        return {"status": "success"}
+
+    pipeline._process_document = process
+    result = asyncio.run(pipeline.ingest_document(tmp_path / name, clear_database=True))
+    assert events == cleared + ["stoneware"] * len(cleared)
+    assert result["status"] == ("success" if cleared else "error")
+    events.clear()
+    asyncio.run(pipeline.ingest_document(tmp_path / name))
+    assert "cleared" not in events

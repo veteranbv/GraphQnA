@@ -22,21 +22,17 @@ mkdir -p data/processed
 
 # Step 1: Clear and rebuild the knowledge base
 echo ""
-echo "Step 1: Clearing database..."
-python -m graphqna db --clear --force
+echo "Step 1: Rebuilding the knowledge base..."
+python -m graphqna ingest --directory data/raw --pattern "*.md" --clear --move-processed
 
+# Step 2: Run database statistics
 echo ""
-echo "Step 2: Ingesting documents..."
-python -m graphqna ingest --directory data/raw --pattern "*.md" --move-processed
-
-# Step 3: Run database statistics
-echo ""
-echo "Step 3: Checking database statistics..."
+echo "Step 2: Checking database statistics..."
 python -m graphqna db --stats
 
-# Step 4: Demo different retrieval methods
+# Step 3: Demo different retrieval methods
 echo ""
-echo "Step 4: Demonstrating retrieval methods..."
+echo "Step 3: Demonstrating retrieval methods..."
 
 # Get domain name and example queries from domain_config.py
 DOMAIN_NAME=$(python -c "from graphqna.config import get_settings; print(get_settings().domain_name)")

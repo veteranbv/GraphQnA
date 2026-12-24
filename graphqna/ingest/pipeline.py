@@ -115,7 +115,19 @@ class IngestionPipeline:
                 "time_taken": time.time() - start_time,
             }
             
-        # Clear database if requested
+        # Load document
+        logger.info(f"Loading document from {file_path}")
+        try:
+            document = Document.from_file(file_path)
+        except Exception as e:
+            logger.error(f"Failed to load document: {str(e)}")
+            return {
+                "status": "error",
+                "message": f"Failed to load document: {str(e)}",
+                "time_taken": time.time() - start_time,
+            }
+            
+        # Clear database if requested, now that there is something to replace it
         if clear_database:
             logger.info("Clearing database...")
             try:
@@ -129,18 +141,6 @@ class IngestionPipeline:
                     "time_taken": time.time() - start_time,
                 }
                 
-        # Load document
-        logger.info(f"Loading document from {file_path}")
-        try:
-            document = Document.from_file(file_path)
-        except Exception as e:
-            logger.error(f"Failed to load document: {str(e)}")
-            return {
-                "status": "error",
-                "message": f"Failed to load document: {str(e)}",
-                "time_taken": time.time() - start_time,
-            }
-            
         # Process document through the pipeline
         result = await self._process_document(document, advanced_kg)
         
