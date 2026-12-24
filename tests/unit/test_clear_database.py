@@ -1,7 +1,8 @@
 import importlib.util
 import sys
+from contextlib import nullcontext
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -81,3 +82,21 @@ def test_clear_fails_when_nodes_remain(make_database):
     database, query_error = make_database(FakeServer(nodes=5, deletes=False))
     with pytest.raises(query_error, match="5 nodes remaining"):
         database.clear_database()
+
+
+def test_a_node_with_two_labels_is_counted_once(make_database):
+    database, _ = make_database(FakeServer(nodes=0))
+    rows = {
+        "labels(n)": [{"labels": ["Glaze", "Entity"], "count": 3}, {"labels": [], "count": 2}],
+        "type(r)": [{"type": "MELTS_AT", "count": 4}],
+    }
+    database.session = lambda: nullcontext(
+        SimpleNamespace(
+            run=lambda query: SimpleNamespace(
+                data=lambda: next(result for part, result in rows.items() if part in query)
+            )
+        )
+    )
+    stats = database.get_database_stats()
+    assert (stats["total_nodes"], stats["total_relationships"]) == (5, 4)
+    assert stats["node_counts_by_label"] == {"Glaze": 3, "Entity": 3}

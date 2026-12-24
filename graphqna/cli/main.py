@@ -68,6 +68,15 @@ def main(args: Optional[List[str]] = None) -> int:
     # Parse arguments
     parsed_args = parser.parse_args(args)
     
+    # Make the folder for the results now, not after all questions are answered
+    for option in ("output", "backup"):
+        file_path = getattr(parsed_args, option, None)
+        if file_path:
+            try:
+                Path(file_path).parent.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                parser.error(f"cannot write to {file_path}: {e}")
+
     # Execute the appropriate command
     if parsed_args.command == "ingest":
         return ingest.execute(parsed_args)

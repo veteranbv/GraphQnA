@@ -267,8 +267,10 @@ def get_info(
     # Get domain configuration (without sensitive info)
     domain_config = {
         "name": settings.domain_name,
-        "entity_types": getattr(settings, "domain_entity_types", []),
-        "relationship_types": getattr(settings, "domain_relationship_types", []),
+        "entity_types": [entity["label"] for entity in settings.entity_definitions],
+        "relationship_types": [
+            relation["label"] for relation in settings.relation_definitions
+        ],
     }
 
     # Get available retrieval methods

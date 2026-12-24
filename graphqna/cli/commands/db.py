@@ -88,6 +88,9 @@ def execute(args: argparse.Namespace) -> int:
         if args.stats:
             print("Getting database statistics...")
             stats = db.get_database_stats()
+            if stats.get("error"):
+                print(f"❌ Failed to read the database: {stats['error']}")
+                return 1
             
             print("\n===== Database Statistics =====")
             print(f"Nodes: {stats['total_nodes']}")
@@ -173,6 +176,11 @@ def execute(args: argparse.Namespace) -> int:
         if args.check_index:
             print("Checking vector index...")
             
+            vec_stats = vector_index.get_index_stats()
+            if vec_stats.get("error"):
+                print(f"❌ Failed to read the database: {vec_stats['error']}")
+                return 1
+
             # Get all indexes using our new method
             indexes = db.get_indexes()
             
@@ -214,8 +222,6 @@ def execute(args: argparse.Namespace) -> int:
                     print("")
             
             # Check nodes with embeddings
-            vec_stats = vector_index.get_index_stats()
-            
             print("\nNodes with Embeddings:")
             if vec_stats.get("embedding_count", 0) > 0:
                 print(f"Count: {vec_stats.get('embedding_count', 0)}")
