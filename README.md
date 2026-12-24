@@ -141,6 +141,7 @@ Documents are processed through a multi-stage pipeline:
 
    - For self-hosted Neo4j:
      - Install Neo4j (version 5.0+)
+     - Install [APOC Core](https://neo4j.com/docs/apoc/current/installation/): move its jar from the `labs` folder to `plugins` and restart Neo4j. Ingestion needs it. AuraDB already has it.
      - Configure authentication
 
 3. **Configure environment variables**:
@@ -552,7 +553,7 @@ If you have trouble connecting to Neo4j:
 
 If document processing fails:
 
-1. **Check the logs** in `logs/graphqna.log`
+1. **Check the logs** in `logs/graphqna.log`. "There is no procedure with the name `apoc...`" means that APOC Core is missing, see [Step-by-Step Setup](#step-by-step-setup).
 
 2. **Process a single file** to isolate issues:
 

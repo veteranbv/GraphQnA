@@ -15,6 +15,7 @@ from graphqna.ingest.chunker import DocumentChunker
 from graphqna.ingest.embedder import ChunkEmbedder
 from graphqna.ingest.kg_builder import KnowledgeGraphBuilder, Schema
 from graphqna.ingest.kg_importer import KnowledgeGraphImporter
+from graphqna.ingest.kg_writer import CheckedNeo4jWriter
 from graphqna.models.document import Document
 
 logger = logging.getLogger(__name__)
@@ -245,16 +246,24 @@ class IngestionPipeline:
                 # Track stats
                 total_nodes = 0
                 total_relationships = 0
+                failed_chunks = 0
                 
                 # Process each chunk with the schema
                 for i, chunk in enumerate(document.chunks):
                     logger.info(f"Processing chunk {i+1}/{total_chunks} with automated KG builder")
                     
                     # Extract knowledge graph from chunk
-                    kg = self.kg_builder.extract_knowledge_graph(
-                        text=chunk.text,
-                        schema=self.detected_schema
-                    )
+                    try:
+                        kg = self.kg_builder.extract_knowledge_graph(
+                            text=chunk.text,
+                            schema=self.detected_schema
+                        )
+                    except Exception as e:
+                        logger.error(f"No graph from chunk {i+1}/{total_chunks}: {str(e)}")
+                        failed_chunks += 1
+                        if failed_chunks == total_chunks:
+                            raise
+                        continue
                     
                     # Import into database
                     if kg.nodes or kg.relationships:
@@ -275,6 +284,10 @@ class IngestionPipeline:
                     entities=self.settings.entity_definitions,
                     relations=self.settings.relation_definitions,
                     potential_schema=self.settings.schema_triplets,
+                    kg_writer=CheckedNeo4jWriter(
+                        driver=self.db.get_driver(),
+                        neo4j_database=self.settings.neo4j.database,
+                    ),
                     perform_entity_resolution=True,
                     neo4j_database=self.settings.neo4j.database,
                     lexical_graph_config={
@@ -297,6 +310,8 @@ class IngestionPipeline:
                     "message": "Knowledge graph built successfully",
                     "nodes": total_nodes,
                     "relationships": total_relationships,
+                    "chunks": total_chunks,
+                    "failed_chunks": failed_chunks,
                 }
             else:
                 # Simple mode: Use just the legacy system
@@ -309,6 +324,10 @@ class IngestionPipeline:
                     entities=None,
                     relations=None,
                     potential_schema=None,
+                    kg_writer=CheckedNeo4jWriter(
+                        driver=self.db.get_driver(),
+                        neo4j_database=self.settings.neo4j.database,
+                    ),
                     perform_entity_resolution=True,
                     neo4j_database=self.settings.neo4j.database,
                     lexical_graph_config={
