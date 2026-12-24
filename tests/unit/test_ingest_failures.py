@@ -196,6 +196,7 @@ def test_the_library_does_not_store_the_passages_again(ingest, advanced_kg):
     names = run.options["lexical_graph_config"]
     copies = {names["chunk_node_label"], names["document_node_label"]}
     assert len(copies) == 2 and copies.isdisjoint({"Chunk", "Document"}), "the index must not see the copies"
+    assert all(label.startswith("__") for label in copies), "the kg methods hide only these labels from the model"
     assert names["node_to_chunk_relationship_type"] == "FROM_CHUNK"
 
     [(query, database, parameters)] = driver.queries

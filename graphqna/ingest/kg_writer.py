@@ -11,6 +11,7 @@ from functools import wraps
 from typing import Any, Dict, Iterator, List
 
 from neo4j.exceptions import Neo4jError
+
 try:
     from neo4j_graphrag.components.kg_writer import Neo4jWriter
     from neo4j_graphrag.components.text_splitters.base import TextSplitter
@@ -24,9 +25,10 @@ from neo4j_graphrag.embeddings.base import Embedder
 from graphqna.config.settings import GraphSettings
 from graphqna.models.document import DocumentChunk
 
-# Labels of the nodes that exist only until the links are moved. The vector index does not see them.
-CHUNK_COPY = "ChunkCopy"
-DOCUMENT_COPY = "DocumentCopy"
+# Labels of the nodes that exist only until the links are moved. The vector index does not see them,
+# and the kg methods leave labels with two underscores out of their schema.
+CHUNK_COPY = "__ChunkCopy__"
+DOCUMENT_COPY = "__DocumentCopy__"
 
 ENTITY_NOT_FOUND = "Neo.ClientError.Statement.EntityNotFound"
 
