@@ -345,7 +345,7 @@ python scripts/run_api.py
 - `GET /api/health` - Check service health
 - `GET /api/info` - Get service information
 - `POST /api/query` - Answer a question
-- `POST /api/ingest` - Ingest a document (placeholder)
+- `POST /api/ingest` - Not available yet, answers with status 501. Use the `ingest` command
 
 #### Example API Query
 
