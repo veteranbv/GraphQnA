@@ -1,0 +1,140 @@
+import importlib.util
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import pytest
+
+PACKAGE = Path(__file__).resolve().parents[2] / "graphqna"
+SETTINGS = SimpleNamespace(
+    neo4j=SimpleNamespace(database="kiln"),
+    llm=SimpleNamespace(model="m", embedding_model="e", api_key="unused", temperature=0),
+    vector=SimpleNamespace(
+        index_name="document-chunks", embedding_property="embedding", dimensions=3, similarity_function="cosine"
+    ),
+    graph=SimpleNamespace(chunk_label="Chunk"),
+    domain_name="Kiln",
+    domain_prompts={},
+    response_templates={},
+)
+RETRIEVAL = ("base", "vector", "graph", "kg", "enhanced_kg", "hybrid_retriever", "service")
+
+
+class Session:
+    def run(self, query, **parameters):
+        return SimpleNamespace(data=lambda: [])
+
+
+class Database:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def get_driver(self):
+        return "driver"
+
+    def check_index_exists(self, name):
+        return False
+
+    def session(self):
+        return nullcontext(Session())
+
+
+@pytest.fixture
+def app(monkeypatch):
+    """The modules that use neo4j-graphrag, and the database name of each call to it."""
+    calls = []
+
+    def called(name):
+        def call(*args, neo4j_database=None, **kwargs):
+            calls.append((name, neo4j_database))
+            if len(kwargs.get("ids", [])) > 1:
+                raise RuntimeError("try them one by one")
+
+        return call
+
+    def retriever(name):
+        class Retriever:
+            def __init__(self, driver, **kwargs):
+                self.driver = driver
+                called(name)(**kwargs)
+
+        return Retriever
+
+    keep = lambda *args, **kwargs: SimpleNamespace(**kwargs)
+    stubs = {
+        "langchain_openai": {"ChatOpenAI": keep},
+        "neo4j": {"READ_ACCESS": "READ", "WRITE_ACCESS": "WRITE"},
+        "neo4j_graphrag": {},
+        "neo4j_graphrag.embeddings": {"OpenAIEmbeddings": keep},
+        "neo4j_graphrag.generation": {"GraphRAG": keep, "RagTemplate": keep},
+        "neo4j_graphrag.indexes": {
+            name: called(name) for name in ("create_vector_index", "drop_index_if_exists", "upsert_vectors")
+        },
+        "neo4j_graphrag.llm": {"OpenAILLM": keep},
+        "neo4j_graphrag.retrievers": {
+            name: retriever(name) for name in ("VectorRetriever", "VectorCypherRetriever", "Text2CypherRetriever")
+        },
+        "neo4j_graphrag.types": {
+            "EntityType": SimpleNamespace(NODE="node", RELATIONSHIP="relationship"),
+            "RetrieverResultItem": keep,
+        },
+        "graphqna.db": {"Neo4jDatabase": Database},
+        "graphqna.db.neo4j": {"Neo4jDatabase": Database, "DatabaseError": Exception},
+        "graphqna.retrieval": {},
+    }
+    for name, content in stubs.items():
+        module = ModuleType(name)
+        module.__dict__.update(content)
+        monkeypatch.setitem(sys.modules, name, module)
+    app = SimpleNamespace(calls=calls)
+    for name in ("cypher", "db.vector_index", *("retrieval." + part for part in RETRIEVAL)):
+        path = PACKAGE / f"{name.replace('.', '/')}.py"
+        spec = importlib.util.spec_from_file_location(f"graphqna.{name}", path)
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, spec.name, module)
+        spec.loader.exec_module(module)
+        setattr(app, name.split(".")[-1], module)
+    return app
+
+
+def test_the_vector_index_uses_the_configured_database(app):
+    index = app.vector_index.VectorIndex(db=Database(), settings=SETTINGS)
+    assert index.ensure_index_exists() and index.drop_index()
+    assert index.upsert_node_embedding("a", [1]) and index.upsert_relationship_embedding("r", [1])
+    assert index.batch_upsert_embeddings(["a", "b"], [[1], [2]]) == (2, 2)
+    names = ["create_vector_index", "drop_index_if_exists"] + ["upsert_vectors"] * 5
+    assert app.calls == [(name, "kiln") for name in names]
+
+
+def test_the_questions_use_the_configured_database(app):
+    service = app.service.RetrievalService(db=Database(), settings=SETTINGS)
+    for method in ("vector", "graphrag", "kg"):
+        service.get_retriever(method)
+    names = ["VectorRetriever", "VectorCypherRetriever", "Text2CypherRetriever"]
+    assert app.calls == [(name, "kiln") for name in names]
+
+
+@pytest.mark.parametrize("as_text", [True, False])
+@pytest.mark.parametrize(
+    "reason, answer",
+    [
+        ("Connection refused", "Error: Connection refused"),
+        (
+            "No index with name document-chunks found",
+            "Error: No index with name document-chunks found in the database 'kiln'. Run `graphqna ingest` first.",
+        ),
+    ],
+)
+def test_a_method_that_cannot_start_says_why(app, monkeypatch, as_text, reason, answer):
+    """The API passes the method as an enum member, the command line as text."""
+
+    def fail(**kwargs):
+        raise RuntimeError(reason)
+
+    monkeypatch.setattr(app.service, "VectorRetriever", fail)
+    method = app.service.RetrievalMethod.VECTOR
+    service = app.service.RetrievalService(db=Database(), settings=SETTINGS)
+    response = service.answer_question("Which clay?", method=method.value if as_text else method)
+    assert (response.answer, response.retrieval_method) == (answer, "vector")
+    assert f"Error: {response.metadata['error']}" == answer

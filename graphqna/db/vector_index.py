@@ -68,6 +68,7 @@ class VectorIndex:
                 embedding_property=self.settings.vector.embedding_property,
                 dimensions=self.settings.vector.dimensions,
                 similarity_fn=self.settings.vector.similarity_function,
+                neo4j_database=self.settings.neo4j.database,
             )
             logger.info(f"✅ Successfully created vector index '{index_name}'")
             return True
@@ -84,7 +85,7 @@ class VectorIndex:
         """
         try:
             index_name = self.settings.vector.index_name
-            drop_index_if_exists(self.db.get_driver(), index_name)
+            drop_index_if_exists(self.db.get_driver(), index_name, neo4j_database=self.settings.neo4j.database)
             logger.info(f"Vector index '{index_name}' dropped")
             return True
         except Exception as e:
@@ -113,6 +114,7 @@ class VectorIndex:
                 embedding_property=self.settings.vector.embedding_property,
                 embeddings=[embedding],
                 entity_type=EntityType.NODE,
+                neo4j_database=self.settings.neo4j.database,
             )
             return True
         except Exception as e:
@@ -141,6 +143,7 @@ class VectorIndex:
                 embedding_property=self.settings.vector.embedding_property,
                 embeddings=[embedding],
                 entity_type=EntityType.RELATIONSHIP,
+                neo4j_database=self.settings.neo4j.database,
             )
             return True
         except Exception as e:
@@ -177,6 +180,7 @@ class VectorIndex:
                 embedding_property=self.settings.vector.embedding_property,
                 embeddings=embeddings,
                 entity_type=entity_type,
+                neo4j_database=self.settings.neo4j.database,
             )
             return (len(str_ids), len(str_ids))
         except Exception as e:
@@ -192,6 +196,7 @@ class VectorIndex:
                         embedding_property=self.settings.vector.embedding_property,
                         embeddings=[embedding],
                         entity_type=entity_type,
+                        neo4j_database=self.settings.neo4j.database,
                     )
                     successful += 1
                 except Exception as e2:

@@ -147,17 +147,22 @@ class RetrievalService:
             import traceback
             logger.error(traceback.format_exc())
             
+            # The library does not say where it looked or what to do
+            error = str(e)
+            if error.startswith("No index with name"):
+                error += f" in the database '{self.settings.neo4j.database}'. Run `graphqna ingest` first."
+            
             # Calculate response time for error
             response_time = time.time() - start_time
             
             # Create error response
             return QueryResponse(
                 query=query,
-                answer=f"Error: {str(e)}",
-                retrieval_method=str(method),
+                answer=f"Error: {error}",
+                retrieval_method=getattr(method, "value", method),
                 query_time=response_time,
                 context=[],
-                metadata={"error": str(e)},
+                metadata={"error": error},
             )
             
     def close(self) -> None:

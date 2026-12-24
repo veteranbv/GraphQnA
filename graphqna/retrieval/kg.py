@@ -63,6 +63,7 @@ class KnowledgeGraphRetriever(BaseRetriever):
             llm=self.llm,
             neo4j_schema=neo4j_schema,
             result_formatter=self._format_record,
+            neo4j_database=self.settings.neo4j.database,
         )
         self.kg_retriever.driver = CheckedDriver(self.kg_retriever.driver)
         
