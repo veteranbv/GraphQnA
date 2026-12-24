@@ -63,7 +63,7 @@ class KnowledgeGraphBuilder:
     def __init__(
         self,
         settings: Optional[Settings] = None,
-        model: str = "gpt-4o",
+        model: Optional[str] = None,
         temperature: float = 0.0,
     ):
         """
@@ -71,7 +71,7 @@ class KnowledgeGraphBuilder:
         
         Args:
             settings: Application settings
-            model: LLM model to use
+            model: LLM model to use (default: the one from the settings)
             temperature: Temperature for LLM generation
         """
         self.settings = settings or get_settings()
@@ -79,7 +79,7 @@ class KnowledgeGraphBuilder:
         # Initialize the LLM
         self.llm = ChatOpenAI(
             api_key=self.settings.llm.api_key,
-            model=model,
+            model=model or self.settings.llm.model,
             temperature=temperature,
         )
         
@@ -159,6 +159,9 @@ class KnowledgeGraphBuilder:
             
         Returns:
             KnowledgeGraph: Extracted knowledge graph
+            
+        Raises:
+            Exception: If the model gives no usable answer
         """
         # Use provided schema or the class instance schema
         schema_to_use = schema or self.schema
@@ -168,23 +171,18 @@ class KnowledgeGraphBuilder:
         
         user_prompt = f"Extract a knowledge graph from this text:\n\n{text}"
         
-        try:
-            # Build messages for the LLM
-            from langchain_core.messages import SystemMessage, HumanMessage
-            messages = [
-                SystemMessage(content=system_prompt),
-                HumanMessage(content=user_prompt)
-            ]
-            
-            # Invoke the LLM with structured output
-            result = self.llm.with_structured_output(KnowledgeGraph).invoke(messages)
-            
-            logger.info(f"Extracted knowledge graph: {len(result.nodes)} nodes, {len(result.relationships)} relationships")
-            return result
-        except Exception as e:
-            logger.error(f"Error extracting knowledge graph: {str(e)}")
-            # Return an empty knowledge graph
-            return KnowledgeGraph(nodes=[], relationships=[])
+        # Build messages for the LLM
+        from langchain_core.messages import SystemMessage, HumanMessage
+        messages = [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=user_prompt)
+        ]
+        
+        # Invoke the LLM with structured output
+        result = self.llm.with_structured_output(KnowledgeGraph).invoke(messages)
+        
+        logger.info(f"Extracted knowledge graph: {len(result.nodes)} nodes, {len(result.relationships)} relationships")
+        return result
     
     def _build_extraction_prompt(self, schema: Optional[Schema] = None) -> str:
         """

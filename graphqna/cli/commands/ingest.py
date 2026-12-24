@@ -316,6 +316,9 @@ async def process_file(
         # Print result
         if result["status"] == "success":
             print(f"✅ {file_path.name} successfully processed in {result['time_taken']:.2f} seconds")
+            graph = result.get("knowledge_graph", {})
+            if graph.get("failed_chunks"):
+                print(f"⚠️ {file_path.name}: no graph from {graph['failed_chunks']} of {graph['chunks']} chunks, see the log")
         else:
             print(f"❌ {file_path.name} failed: {result.get('message', 'Unknown error')}")
             if "detail" in result:
