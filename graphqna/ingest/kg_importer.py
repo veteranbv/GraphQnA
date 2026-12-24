@@ -12,6 +12,17 @@ from graphqna.labels import neo4j_label, neo4j_rel_type
 
 logger = logging.getLogger(__name__)
 
+# The documents that a node or relationship comes from. The kg method leaves properties
+# with two underscores out of its schema.
+DOCUMENTS = "__documents"
+UNKNOWN = "unknown"
+
+
+def _add_document(variable: str) -> str:
+    # What is there without a list has an unknown origin, and forget_documents must not delete it
+    known = f"coalesce({variable}.{DOCUMENTS}, ['{UNKNOWN}'])"
+    return f"SET {variable}.{DOCUMENTS} = [id IN {known} WHERE id <> $document_id] + $document_id"
+
 
 class KnowledgeGraphImporter:
     """
@@ -36,13 +47,19 @@ class KnowledgeGraphImporter:
         self.db = db or Neo4jDatabase()
         self.settings = settings or get_settings()
         
-    def import_knowledge_graph(self, kg: KnowledgeGraph, source_id: Optional[str] = None) -> Tuple[int, int]:
+    def import_knowledge_graph(
+        self,
+        kg: KnowledgeGraph,
+        source_id: Optional[str] = None,
+        document_id: Optional[str] = None,
+    ) -> Tuple[int, int]:
         """
         Import a knowledge graph into Neo4j.
         
         Args:
             kg: The knowledge graph to import
             source_id: Optional source identifier (e.g., document ID)
+            document_id: Element ID of the document node, for forget_documents
             
         Returns:
             Tuple of (nodes_imported, relationships_imported)
@@ -53,12 +70,12 @@ class KnowledgeGraphImporter:
         try:
             # Import nodes first
             for node in kg.nodes:
-                if self._import_node(node, source_id):
+                if self._import_node(node, source_id, document_id):
                     nodes_imported += 1
                 
             # Then import relationships
             for rel in kg.relationships:
-                if self._import_relationship(rel, source_id):
+                if self._import_relationship(rel, source_id, document_id):
                     rels_imported += 1
                     
             logger.info(f"Imported {nodes_imported} nodes and {rels_imported} relationships")
@@ -67,7 +84,25 @@ class KnowledgeGraphImporter:
             logger.error(f"Error importing knowledge graph: {str(e)}")
             return (nodes_imported, rels_imported)
     
-    def _import_node(self, node: Node, source_id: Optional[str] = None) -> bool:
+    def forget_documents(self, document_ids: List[str]) -> None:
+        """
+        Delete the nodes and relationships that come only from these documents.
+        
+        Args:
+            document_ids: Element IDs of the document nodes
+        """
+        for match, delete in (("()-[x]->()", "DELETE"), ("(x)", "DETACH DELETE")):
+            query = f"""
+            MATCH {match} WHERE any(id IN x.{DOCUMENTS} WHERE id IN $document_ids)
+            SET x.{DOCUMENTS} = [id IN x.{DOCUMENTS} WHERE NOT id IN $document_ids]
+            WITH x WHERE size(x.{DOCUMENTS}) = 0
+            {delete} x
+            """
+            self.db.execute_write(query, {"document_ids": document_ids})
+
+    def _import_node(
+        self, node: Node, source_id: Optional[str] = None, document_id: Optional[str] = None
+    ) -> bool:
         """
         Import a node into Neo4j.
         
@@ -84,8 +119,9 @@ class KnowledgeGraphImporter:
             node_type = neo4j_label(node.type)
             query = f"""
             MERGE (n:{node_type} {{id: $id}})
-            ON CREATE SET n += $properties
+            ON CREATE SET n += $properties, n.{DOCUMENTS} = []
             ON MATCH SET n += $properties
+            {_add_document("n")}
             RETURN n
             """
             with self.db.session() as session:
@@ -93,6 +129,7 @@ class KnowledgeGraphImporter:
                     query,
                     id=node.id,
                     properties=properties,
+                    document_id=document_id or UNKNOWN,
                 )
                 # Check if node was created
                 summary = result.consume()
@@ -101,7 +138,9 @@ class KnowledgeGraphImporter:
             logger.error(f"Error importing node {node.id}: {str(e)}")
             return False
 
-    def _import_relationship(self, rel: Relationship, source_id: Optional[str] = None) -> bool:
+    def _import_relationship(
+        self, rel: Relationship, source_id: Optional[str] = None, document_id: Optional[str] = None
+    ) -> bool:
         """
         Import a relationship into Neo4j.
         
@@ -121,12 +160,15 @@ class KnowledgeGraphImporter:
             # The model can link a node that is missing in its list of nodes
             query = f"""
             MERGE (source:{source_type} {{id: $source_id}})
-            ON CREATE SET source += $source_properties
+            ON CREATE SET source += $source_properties, source.{DOCUMENTS} = []
             MERGE (target:{target_type} {{id: $target_id}})
-            ON CREATE SET target += $target_properties
+            ON CREATE SET target += $target_properties, target.{DOCUMENTS} = []
             MERGE (source)-[r:{rel_type}]->(target)
-            ON CREATE SET r += $properties
+            ON CREATE SET r += $properties, r.{DOCUMENTS} = []
             ON MATCH SET r += $properties
+            {_add_document("source")}
+            {_add_document("target")}
+            {_add_document("r")}
             RETURN r
             """
             with self.db.session() as session:
@@ -137,6 +179,7 @@ class KnowledgeGraphImporter:
                     source_properties=self._node_properties_to_dict(rel.source, source_id),
                     target_properties=self._node_properties_to_dict(rel.target, source_id),
                     properties=properties,
+                    document_id=document_id or UNKNOWN,
                 )
                 # Check if relationship was created
                 summary = result.consume()
@@ -169,6 +212,7 @@ class KnowledgeGraphImporter:
                     properties["name"] = prop.value
         
         # Last, because the model can also return properties with these names
+        properties.pop(DOCUMENTS, None)
         properties["id"] = node.id
         if source_id:
             properties["sourceId"] = source_id
@@ -194,7 +238,8 @@ class KnowledgeGraphImporter:
                 key = self._format_property_key(prop.key)
                 properties[key] = prop.value
         
-        # Last, because the model can also return a property with this name
+        # Last, because the model can also return properties with these names
+        properties.pop(DOCUMENTS, None)
         if source_id:
             properties["sourceId"] = source_id
                     

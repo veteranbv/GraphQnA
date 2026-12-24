@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -195,7 +196,8 @@ class IngestionPipeline:
             
         # Step 4: Build knowledge graph with entities and relationships
         logger.info("Building knowledge graph...")
-        kg_result = await self._build_knowledge_graph(document, advanced_kg)
+        document_id = storage_result["document_id"]
+        kg_result = await self._build_knowledge_graph(document, document_id, advanced_kg)
         
         if kg_result.get("status") != "success":
             logger.error("Failed to build knowledge graph")
@@ -206,8 +208,8 @@ class IngestionPipeline:
                 "document": storage_result,
             }
             
-        # Step 5: Replace older versions, now that the new one is complete
-        self.embedder.finish_document(document, storage_result["document_id"])
+        # Step 5: Mark the document as complete
+        self.embedder.finish_document(document, document_id)
         
         # Step 6: Get database statistics
         stats = self.db.get_database_stats()
@@ -221,9 +223,17 @@ class IngestionPipeline:
             "vector_index": vector_stats,
         }
         
+    def _remove_older_versions(self, document: Document, document_id: str) -> None:
+        """Remove what is stored from older versions of a document."""
+        older_versions = self.embedder.older_versions(document, document_id)
+        if older_versions:
+            self.kg_importer.forget_documents(older_versions)
+            self.embedder.delete_documents(older_versions)
+            
     async def _build_knowledge_graph(
         self, 
         document: Document,
+        document_id: str,
         advanced_kg: bool = True,
     ) -> Dict[str, Any]:
         """
@@ -231,11 +241,16 @@ class IngestionPipeline:
         
         Args:
             document: Document to process
+            document_id: Element ID of its node
             advanced_kg: Whether to use advanced knowledge graph features
             
         Returns:
             Dict with statistics about the knowledge graph
         """
+        # Older versions go after the last call of the model, because a failed call must not cost
+        # the old graph. They go before the new entities come, because neo4j-graphrag merges
+        # entities with the same name and keeps the properties of the older one.
+        before_write = partial(self._remove_older_versions, document, document_id)
         try:
             logger.info("Building knowledge graph using automatic extraction...")
             total_chunks = len(document.chunks)
@@ -255,6 +270,7 @@ class IngestionPipeline:
                 total_nodes = 0
                 total_relationships = 0
                 failed_chunks = 0
+                graphs = []
                 
                 # Process each chunk with the schema
                 for i, chunk in enumerate(document.chunks):
@@ -273,13 +289,9 @@ class IngestionPipeline:
                             raise
                         continue
                     
-                    # Import into database
                     if kg.nodes or kg.relationships:
                         # Use the chunk ID as the source ID
-                        source_id = str(chunk.id)
-                        nodes, rels = self.kg_importer.import_knowledge_graph(kg, source_id)
-                        total_nodes += nodes
-                        total_relationships += rels
+                        graphs.append((kg, str(chunk.id)))
                     
                 # APPROACH 2: Also use the legacy system as a backup
                 # Use the SimpleKGPipeline from neo4j-graphrag
@@ -298,6 +310,7 @@ class IngestionPipeline:
                         neo4j_database=self.settings.neo4j.database,
                         graph=self.settings.graph,
                         chunks=document.chunks,
+                        before_write=before_write,
                     ),
                     perform_entity_resolution=True,
                     neo4j_database=self.settings.neo4j.database,
@@ -306,6 +319,12 @@ class IngestionPipeline:
                 
                 # Run the legacy pipeline
                 await kg_builder.run_async(text=document.text)
+                
+                # Import the graphs of the first approach into the database
+                for kg, source_id in graphs:
+                    nodes, rels = self.kg_importer.import_knowledge_graph(kg, source_id, document_id)
+                    total_nodes += nodes
+                    total_relationships += rels
                 
                 logger.info(f"Knowledge graph built successfully with {total_nodes} nodes and {total_relationships} relationships")
                 
@@ -334,6 +353,7 @@ class IngestionPipeline:
                         neo4j_database=self.settings.neo4j.database,
                         graph=self.settings.graph,
                         chunks=document.chunks,
+                        before_write=before_write,
                     ),
                     perform_entity_resolution=True,
                     neo4j_database=self.settings.neo4j.database,

@@ -134,15 +134,19 @@ SETTINGS = SimpleNamespace(
 )
 
 
-def _build(ingest, chunks, advanced_kg=True, driver=None):
-    driver = driver or Driver()
+def _pipeline(ingest, driver):
     pipeline = object.__new__(ingest.pipeline.IngestionPipeline)
     pipeline.settings = SETTINGS
     pipeline.db = SimpleNamespace(get_driver=lambda: driver)
     pipeline.llm = None
-    pipeline.embedder = SimpleNamespace(embedder=None)
+    pipeline.embedder = SimpleNamespace(embedder=None, older_versions=lambda document, document_id: [])
     pipeline.detected_schema = ingest.kg_builder.Schema(labels=[], relationshipTypes=[])
     pipeline.kg_builder = ingest.kg_builder.KnowledgeGraphBuilder(settings=SETTINGS)
+    return pipeline
+
+
+def _build(ingest, chunks, advanced_kg=True, driver=None, pipeline=None):
+    pipeline = pipeline or _pipeline(ingest, driver or Driver())
     document = SimpleNamespace(
         text=" ".join(chunks),
         metadata=SimpleNamespace(mime_type="text/markdown"),
@@ -151,7 +155,7 @@ def _build(ingest, chunks, advanced_kg=True, driver=None):
             for i, text in enumerate(chunks)
         ],
     )
-    return asyncio.run(pipeline._build_knowledge_graph(document, advanced_kg))
+    return asyncio.run(pipeline._build_knowledge_graph(document, "4:x:7", advanced_kg))
 
 
 def test_chunks_without_a_graph_are_counted(ingest):
@@ -264,22 +268,22 @@ def test_the_database_is_cleared_only_for_a_file_that_can_be_read(ingest, tmp_pa
 
 @pytest.mark.parametrize("stored", ["success", "error"])
 @pytest.mark.parametrize("graph", ["success", "error"])
-def test_the_old_version_stays_until_the_new_one_is_complete(ingest, stored, graph):
+def test_only_a_document_with_its_graph_is_complete(ingest, stored, graph):
     steps = []
 
     async def embed(document):
         return document
 
-    async def build(document, advanced_kg):
-        steps.append("graph")
+    async def build(document, document_id, advanced_kg):
+        steps.append(("graph", document_id))
         return {"status": graph}
 
     pipeline = object.__new__(ingest.pipeline.IngestionPipeline)
     pipeline.chunker = SimpleNamespace(chunk_document=lambda document: document)
     pipeline.embedder = SimpleNamespace(
         embed_document_async=embed,
-        store_document_embeddings=lambda document: steps.append("stored") or {"status": stored, "document_id": "4:x:7"},
-        finish_document=lambda document, document_id: steps.append(document_id),
+        store_document_embeddings=lambda document: {"status": stored, "document_id": "4:x:7"},
+        finish_document=lambda document, document_id: steps.append(("complete", document_id)),
     )
     pipeline._build_knowledge_graph = build
     pipeline.db = SimpleNamespace(get_database_stats=dict)
@@ -287,6 +291,50 @@ def test_the_old_version_stays_until_the_new_one_is_complete(ingest, stored, gra
     document = SimpleNamespace(chunks=[], metadata=SimpleNamespace(source="a.md"))
     result = asyncio.run(pipeline._process_document(document))
     if stored == graph == "success":
-        assert (result["status"], steps) == ("success", ["stored", "graph", "4:x:7"])
+        assert (result["status"], steps) == ("success", [("graph", "4:x:7"), ("complete", "4:x:7")])
     else:
-        assert (result["status"], "4:x:7" in steps) == ("error", False)
+        assert (result["status"], steps) == ("error", [("graph", "4:x:7")] * (stored == "success"))
+
+
+@pytest.mark.parametrize("advanced_kg", [True, False])
+@pytest.mark.parametrize("older", [["4:x:1", "4:x:2"], []])
+def test_the_old_version_goes_between_the_model_and_the_new_graph(ingest, monkeypatch, advanced_kg, older):
+    """The model can fail, so it comes first. The library keeps old values of an entity, so the old one goes first."""
+    steps = []
+    pipeline = _pipeline(ingest, Driver())
+    pipeline.embedder.older_versions = lambda document, document_id: steps.append(("find", document_id)) or older
+    pipeline.embedder.delete_documents = lambda ids: steps.append(("delete", ids))
+    pipeline.kg_importer = SimpleNamespace(
+        forget_documents=lambda ids: steps.append(("forget", ids)),
+        import_knowledge_graph=lambda kg, source, document_id: steps.append(("import", source, document_id)) or (2, 1),
+    )
+
+    def extract(text, schema):
+        steps.append(("model", text))
+        return SimpleNamespace(nodes=["n"] * (text != "empty"), relationships=[])
+
+    async def write(self, graph, lexical_graph_config="default"):
+        steps.append(("write",))
+        return self.result
+
+    pipeline.kg_builder.extract_knowledge_graph = extract
+    monkeypatch.setattr(Neo4jWriter, "run", write)
+    result = _build(ingest, ["stoneware", "empty", "porcelain"], advanced_kg, pipeline=pipeline)
+    removed = [("find", "4:x:7")] + [("forget", older), ("delete", older)] * bool(older)
+    if advanced_kg:
+        assert steps == [
+            *(("model", text) for text in ("stoneware", "empty", "porcelain")),
+            *removed,
+            ("write",),
+            ("import", "0", "4:x:7"),
+            ("import", "2", "4:x:7"),
+        ]
+        assert (result["nodes"], result["relationships"]) == (4, 2)
+    else:
+        assert steps == [*removed, ("write",)]
+
+
+def test_a_failed_model_keeps_the_old_version(ingest):
+    pipeline = _pipeline(ingest, Driver())
+    pipeline.embedder.older_versions = None
+    assert "model not found" in _build(ingest, ["kaolin"], pipeline=pipeline)["message"]

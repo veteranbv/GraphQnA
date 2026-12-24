@@ -8,7 +8,7 @@ Otherwise every search finds each passage twice.
 
 import asyncio
 from functools import wraps
-from typing import Any, Dict, Iterator, List
+from typing import Any, Callable, Dict, Iterator, List
 
 from neo4j.exceptions import Neo4jError
 
@@ -74,13 +74,22 @@ class CheckedNeo4jWriter(Neo4jWriter):
     The Neo4jWriter only returns a status, and the pipeline does not look at it.
     """
 
-    def __init__(self, *args: Any, graph: GraphSettings, chunks: List[DocumentChunk], **kwargs: Any):
+    def __init__(
+        self,
+        *args: Any,
+        graph: GraphSettings,
+        chunks: List[DocumentChunk],
+        before_write: Callable[[], None],
+        **kwargs: Any,
+    ):
         super().__init__(*args, **kwargs)
         self.graph = graph
         self.chunks = chunks
+        self.before_write = before_write
 
     @wraps(Neo4jWriter.run)  # The pipeline reads its inputs from the signature
     async def run(self, *args, **kwargs):
+        self.before_write()
         result = await super().run(*args, **kwargs)
         if result.status != "SUCCESS":
             error = (result.metadata or {}).get("error")

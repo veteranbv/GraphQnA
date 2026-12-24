@@ -112,14 +112,26 @@ def test_a_chunk_without_its_embedding_is_reported(make_embedder):
     assert "Only 1 of 2 chunks" in result["message"]
 
 
-def test_a_finished_document_replaces_its_older_versions(make_embedder):
+def test_older_versions_are_the_other_documents_of_the_source(make_embedder):
     embedder = make_embedder(4, 4)
-    embedder.finish_document(_document(), "4:x:7")
+    embedder.db.execute_read = lambda query, params: embedder.db.calls.append((" ".join(query.split()), params)) or [{"ids": ["4:x:1"]}]
+    assert embedder.older_versions(_document(), "4:x:7") == ["4:x:1"]
     [(query, params)] = embedder.db.calls
-    assert params == {"document_id": "4:x:7", "checksum": params["checksum"], "source": "a.md"}
-    assert query.startswith("MATCH (new) WHERE elementId(new) = $document_id SET new.checksum = $checksum")
-    assert "MATCH (old:Document {source: $source}) WHERE old <> new" in query
-    # An entity goes only if no passage is left that mentions it
+    assert query == (
+        "MATCH (old:Document {source: $source}) WHERE elementId(old) <> $document_id "
+        "RETURN collect(elementId(old)) AS ids"
+    )
+    assert params == {"source": "a.md", "document_id": "4:x:7"}
+
+
+def test_an_entity_goes_with_the_last_chunk_that_mentions_it(make_embedder):
+    embedder = make_embedder(4, 4)
+    embedder.delete_documents(["4:x:1"])
+    [(query, params)] = embedder.db.calls
+    assert params == {"document_ids": ["4:x:1"]}
+    assert query.startswith("MATCH (old:Document) WHERE elementId(old) IN $document_ids ")
+    assert "(chunk)-[:PART_OF_DOCUMENT]->(old)" in query and "(entity)-[:FROM_CHUNK]->(chunk)" in query
+    assert "FOREACH (node IN outdated | DETACH DELETE node)" in query
     assert query.endswith("WITH entity WHERE NOT EXISTS { (entity)-[:FROM_CHUNK]->() } DETACH DELETE entity")
 
 
@@ -130,11 +142,14 @@ def test_a_document_is_stored_when_there_is_only_this_version(make_embedder, sto
     assert embedder.is_stored(_document()) is stored
     [(query, params)] = embedder.db.calls
     assert query == (
-        "MATCH (d:Document {source: $source}) RETURN count(d) = 1 AND collect(d.checksum) = [$checksum] AS stored"
+        "MATCH (d:Document {source: $source}) RETURN count(d) = 1 AND collect(properties(d).checksum) = [$checksum] AS stored"
     )
     assert params == {"source": "a.md", "checksum": params["checksum"]}
     embedder.finish_document(_document(), "4:x:7")
-    assert embedder.db.calls[1][1]["checksum"] == params["checksum"]
+    assert embedder.db.calls[1] == (
+        "MATCH (d) WHERE elementId(d) = $document_id SET d.checksum = $checksum",
+        {"document_id": "4:x:7", "checksum": params["checksum"]},
+    )
 
 
 def test_the_text_and_the_settings_make_the_version(make_embedder):

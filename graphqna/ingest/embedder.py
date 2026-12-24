@@ -272,22 +272,35 @@ class ChunkEmbedder:
             "chunks_with_embeddings": chunks_with_embeddings,
         }
 
-    def finish_document(self, document: Document, document_id: str) -> None:
+    def older_versions(self, document: Document, document_id: str) -> List[str]:
         """
-        Mark a document as complete, and remove what is stored from older versions of it.
-
-        Entities stay as long as another passage mentions them.
+        Find what is stored for the same source.
 
         Args:
-            document: Document that was stored with its entities
+            document: Document that was stored
             document_id: Element ID of its node
+
+        Returns:
+            Element IDs of the other document nodes
+        """
+        query = f"""
+        MATCH (old:{self.settings.graph.document_label} {{source: $source}})
+        WHERE elementId(old) <> $document_id
+        RETURN collect(elementId(old)) AS ids
+        """
+        params = {"source": document.metadata.source, "document_id": document_id}
+        return self.db.execute_read(query, params)[0]["ids"]
+
+    def delete_documents(self, document_ids: List[str]) -> None:
+        """
+        Delete documents with their chunks, and the entities that no other chunk mentions.
+
+        Args:
+            document_ids: Element IDs of the document nodes
         """
         graph = self.settings.graph
         query = f"""
-        MATCH (new) WHERE elementId(new) = $document_id
-        SET new.checksum = $checksum
-        WITH new
-        MATCH (old:{graph.document_label} {{source: $source}}) WHERE old <> new
+        MATCH (old:{graph.document_label}) WHERE elementId(old) IN $document_ids
         OPTIONAL MATCH (chunk)-[:{graph.part_of_document_rel}]->(old)
         OPTIONAL MATCH (entity)-[:{graph.from_chunk_rel}]->(chunk)
         WITH collect(DISTINCT old) + collect(DISTINCT chunk) AS outdated,
@@ -298,14 +311,19 @@ class ChunkEmbedder:
         WITH entity WHERE NOT EXISTS {{ (entity)-[:{graph.from_chunk_rel}]->() }}
         DETACH DELETE entity
         """
-        self.db.execute_write(
-            query,
-            {
-                "document_id": document_id,
-                "checksum": self._checksum(document),
-                "source": document.metadata.source,
-            },
-        )
+        self.db.execute_write(query, {"document_ids": document_ids})
+
+    def finish_document(self, document: Document, document_id: str) -> None:
+        """
+        Mark a document as complete.
+
+        Args:
+            document: Document that was stored with its graph
+            document_id: Element ID of its node
+        """
+        query = "MATCH (d) WHERE elementId(d) = $document_id SET d.checksum = $checksum"
+        params = {"document_id": document_id, "checksum": self._checksum(document)}
+        self.db.execute_write(query, params)
 
     def is_stored(self, document: Document) -> bool:
         """
@@ -321,7 +339,7 @@ class ChunkEmbedder:
         """
         query = f"""
         MATCH (d:{self.settings.graph.document_label} {{source: $source}})
-        RETURN count(d) = 1 AND collect(d.checksum) = [$checksum] AS stored
+        RETURN count(d) = 1 AND collect(properties(d).checksum) = [$checksum] AS stored
         """
         params = {"source": document.metadata.source, "checksum": self._checksum(document)}
         return self.db.execute_read(query, params)[0]["stored"]
