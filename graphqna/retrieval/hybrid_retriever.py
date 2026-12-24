@@ -290,54 +290,42 @@ class HybridRetriever(BaseRetriever):
         fallback_method = retrieval_plan["fallback"]
         
         logger.info(f"Answering using primary retrieval method: {primary_method}")
-        
-        try:
-            # Try the primary method
-            response = self.retrievers[primary_method].answer_question(
-                query=query,
-                top_k=top_k,
-                **kwargs
-            )
-            
-            # If the answer is a fallback/generic response, try the fallback method
-            if "Not applicable:" in response.answer:
-                logger.info(f"Primary method returned generic answer, trying fallback: {fallback_method}")
-                fallback_response = self.retrievers[fallback_method].answer_question(
-                    query=query,
-                    top_k=top_k,
-                    **kwargs
-                )
-                
-                # If the fallback has a better answer, use it
-                if "Not applicable:" not in fallback_response.answer:
-                    return fallback_response
-            
-            # Otherwise, use the primary method response
+        response = self._ask(primary_method, query, top_k, **kwargs)
+        if self._has_answer(response):
             return response
-            
+        
+        logger.info(f"No answer from {primary_method}, trying fallback: {fallback_method}")
+        fallback_response = self._ask(fallback_method, query, top_k, **kwargs)
+        if self._has_answer(fallback_response):
+            return fallback_response
+        
+        # "Not applicable" tells the user more than an error does
+        for candidate in (response, fallback_response):
+            if candidate and "Not applicable:" in candidate.answer:
+                return candidate
+        
+        return QueryResponse(
+            query=query,
+            answer="I apologize, but I encountered an error while searching for information. Please try a different question or rephrase your query.",
+            retrieval_method="hybrid",
+            query_time=time.time() - start_time,
+            context=[],
+            metadata={"error": f"{primary_method} and {fallback_method} failed"},
+        )
+    
+    def _ask(self, method: str, query: str, top_k: Optional[int], **kwargs) -> Optional[QueryResponse]:
+        """Ask one retriever. Returns None when it raises an exception."""
+        try:
+            return self.retrievers[method].answer_question(query=query, top_k=top_k, **kwargs)
         except Exception as e:
-            logger.error(f"Error with primary method {primary_method}: {str(e)}")
-            
-            try:
-                # Try the fallback method
-                logger.info(f"Falling back to {fallback_method}")
-                return self.retrievers[fallback_method].answer_question(
-                    query=query,
-                    top_k=top_k,
-                    **kwargs
-                )
-            except Exception as e2:
-                logger.error(f"Error with fallback method {fallback_method}: {str(e2)}")
-                
-                # Calculate response time for error
-                response_time = time.time() - start_time
-                
-                # Return a generic error response
-                return QueryResponse(
-                    query=query,
-                    answer=f"I apologize, but I encountered an error while searching for information. Please try a different question or rephrase your query.",
-                    retrieval_method="hybrid",
-                    query_time=response_time,
-                    context=[],
-                    metadata={"error": str(e), "fallback_error": str(e2)},
-                )
+            logger.error(f"Error with method {method}: {str(e)}")
+            return None
+    
+    @staticmethod
+    def _has_answer(response: Optional[QueryResponse]) -> bool:
+        """The retrievers report most errors as an answer, with the error in the metadata."""
+        return bool(
+            response
+            and "Not applicable:" not in response.answer
+            and not response.metadata.get("error")
+        )
