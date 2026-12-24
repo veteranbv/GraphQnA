@@ -9,6 +9,7 @@ from langchain_openai import ChatOpenAI
 
 from graphqna.config import Settings, get_settings
 from graphqna.db import Neo4jDatabase
+from graphqna.messages import is_not_applicable
 from graphqna.models.response import QueryResponse
 from graphqna.retrieval.base import BaseRetriever
 from graphqna.retrieval.vector import VectorRetriever
@@ -301,7 +302,7 @@ class HybridRetriever(BaseRetriever):
         
         # "Not applicable" tells the user more than an error does
         for candidate in (response, fallback_response):
-            if candidate and "Not applicable:" in candidate.answer:
+            if candidate and is_not_applicable(candidate.answer, self.settings):
                 return candidate
         
         return QueryResponse(
@@ -321,11 +322,10 @@ class HybridRetriever(BaseRetriever):
             logger.error(f"Error with method {method}: {str(e)}")
             return None
     
-    @staticmethod
-    def _has_answer(response: Optional[QueryResponse]) -> bool:
+    def _has_answer(self, response: Optional[QueryResponse]) -> bool:
         """The retrievers report most errors as an answer, with the error in the metadata."""
         return bool(
             response
-            and "Not applicable:" not in response.answer
+            and not is_not_applicable(response.answer, self.settings)
             and not response.metadata.get("error")
         )

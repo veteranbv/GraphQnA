@@ -117,7 +117,7 @@ def execute(args: argparse.Namespace) -> int:
                 # Display to console
                 print(format_response(response, show_context=args.context))
                 
-            return 0
+            return 1 if response.metadata.get("error") else 0
             
         # No action specified
         print("Error: No query provided. Use a query argument, --interactive, or --file.")
@@ -305,6 +305,8 @@ def file_mode(
                     "method": response.retrieval_method,
                     "time": response.query_time,
                 })
+                if response.metadata.get("error"):
+                    results[-1]["error"] = response.metadata["error"]
                 
             except Exception as e:
                 print(f"Error processing query: {str(e)}")
@@ -324,7 +326,7 @@ def file_mode(
                 json.dump(results, f, indent=2)
             print(f"\nResults written to {output_file}")
         
-        return 0
+        return 1 if any("error" in result for result in results) else 0
         
     except Exception as e:
         print(f"Error in file mode: {str(e)}")

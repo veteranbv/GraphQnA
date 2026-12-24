@@ -489,6 +489,8 @@ python -m graphqna test --verbose
 python -m graphqna test --rebuild
 ```
 
+A test passes when the question gets an answer. It fails on an error, and when the knowledge base has no information. The exit code is 1 if a test failed. The command does not check whether an answer is right.
+
 #### Domain-Specific Testing
 
 Create domain-specific test questions:

@@ -123,8 +123,7 @@ class Response:
         return self.body
 
 
-def _reply(answer, error=None):
-    metadata = {"error": error} if error else {}
+def _reply(answer, **metadata):
     return Response(200, {"answer": answer, "query_time": 1.0, "metadata": metadata})
 
 
@@ -132,6 +131,7 @@ ADDRESS = "http://10.0.0.5:8000"
 SORRY = "Sorry, I couldn't process your question."
 NO_ANSWERS = [
     (_reply("Not applicable: This information is not available."), "Not applicable:"),
+    (_reply("Das steht nicht darin.", not_applicable=True), "Das steht nicht darin."),
     (_reply("I don't have enough information."), "I'm not entirely sure about this"),
     (_reply(f"Error: no index at {ADDRESS}", error=f"no index at {ADDRESS}"), SORRY),
     (Response(500, ADDRESS), SORRY),

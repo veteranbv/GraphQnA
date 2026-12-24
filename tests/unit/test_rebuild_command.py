@@ -30,7 +30,7 @@ def rebuild(monkeypatch, tmp_path):
     """Run `test --rebuild` with the real ingest command, without the Neo4j and OpenAI packages."""
     stubs = {
         "graphqna.ingest": {"IngestionPipeline": FakePipeline},
-        "graphqna.retrieval": {"RetrievalService": object, "RetrievalMethod": object},
+        "graphqna.retrieval": {"RetrievalService": object, "RetrievalMethod": []},
         "graphqna.cli.commands": {},
     }
     for name, content in stubs.items():
@@ -48,7 +48,7 @@ def rebuild(monkeypatch, tmp_path):
     events = []
     monkeypatch.setattr(FakePipeline, "events", events)
     monkeypatch.setattr(command, "load_basic_tests", lambda: [{"question": "?"}])
-    monkeypatch.setattr(command, "run_tests", lambda **kwargs: events.append("questions"))
+    monkeypatch.setattr(command, "run_tests", lambda **kwargs: events.append("questions") or {"successful": 1, "total": 1})
     monkeypatch.setattr(command, "show_results", lambda *args, **kwargs: None)
     (tmp_path / "raw").mkdir()
 

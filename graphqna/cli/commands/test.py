@@ -14,6 +14,8 @@ from graphqna.retrieval import RetrievalService, RetrievalMethod
 
 logger = logging.getLogger(__name__)
 
+METHODS = [method.value for method in RetrievalMethod]
+
 
 def configure_parser(parser: argparse.ArgumentParser) -> None:
     """
@@ -33,7 +35,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--method", "-m", 
-        default="graphrag", choices=["vector", "graphrag", "kg", "all"],
+        default="graphrag", choices=[*METHODS, "all"],
         help="Retrieval method to use for tests (default: graphrag, 'all' to test all methods)"
     )
     parser.add_argument(
@@ -90,7 +92,7 @@ def execute(args: argparse.Namespace) -> int:
     # Determine methods to test
     methods = []
     if args.method == "all":
-        methods = ["vector", "graphrag", "kg"]
+        methods = METHODS
     else:
         methods = [args.method]
         
@@ -110,7 +112,7 @@ def execute(args: argparse.Namespace) -> int:
         print(f"\nResults written to {args.output}")
     
     # Return success if all tests passed
-    return 0
+    return 0 if results["successful"] == results["total"] else 1
 
 
 def load_custom_tests(file_path: str) -> List[Dict[str, Any]]:
@@ -443,7 +445,10 @@ def run_tests(
                         print(f"Time: {response.query_time:.2f}s")
                     
                     # Check if successful
-                    success = len(response.answer) > 50 and "error" not in response.answer.lower()
+                    error = response.metadata.get("error")
+                    if not error and response.metadata.get("not_applicable"):
+                        error = "The knowledge base has no information about this"
+                    success = not error
                     
                     # Update stats
                     if success:
@@ -460,6 +465,8 @@ def run_tests(
                         "time": response.query_time,
                         "answer": response.answer,
                     }
+                    if error:
+                        question_results["results"][method]["error"] = error
                     
                 except Exception as e:
                     print(f"Error: {str(e)}")

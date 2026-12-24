@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from graphqna.config import Settings, get_settings
 from graphqna.db import Neo4jDatabase
+from graphqna.messages import is_not_applicable
 from graphqna.models.response import QueryResponse
 from graphqna.retrieval.base import BaseRetriever
 from graphqna.retrieval.vector import VectorRetriever
@@ -140,6 +141,8 @@ class RetrievalService:
                 top_k=top_k,
                 **kwargs
             )
+            if is_not_applicable(response.answer, self.settings):
+                response.metadata["not_applicable"] = True
             
             return response
         except Exception as e:
