@@ -118,9 +118,12 @@ class KnowledgeGraphImporter:
             source_type = neo4j_label(rel.source.type)
             target_type = neo4j_label(rel.target.type)
             rel_type = neo4j_rel_type(rel.type)
+            # The model can link a node that is missing in its list of nodes
             query = f"""
-            MATCH (source:{source_type} {{id: $source_id}})
-            MATCH (target:{target_type} {{id: $target_id}})
+            MERGE (source:{source_type} {{id: $source_id}})
+            ON CREATE SET source += $source_properties
+            MERGE (target:{target_type} {{id: $target_id}})
+            ON CREATE SET target += $target_properties
             MERGE (source)-[r:{rel_type}]->(target)
             ON CREATE SET r += $properties
             ON MATCH SET r += $properties
@@ -131,6 +134,8 @@ class KnowledgeGraphImporter:
                     query,
                     source_id=rel.source.id,
                     target_id=rel.target.id,
+                    source_properties=self._node_properties_to_dict(rel.source, source_id),
+                    target_properties=self._node_properties_to_dict(rel.target, source_id),
                     properties=properties,
                 )
                 # Check if relationship was created
@@ -151,16 +156,8 @@ class KnowledgeGraphImporter:
         Returns:
             Dict: Node properties as a dictionary
         """
-        # Start with ID and name properties
-        properties = {
-            "id": node.id,
-            "name": node.id,  # Use ID as name by default
-        }
+        properties = {"name": node.id}  # Use ID as name by default
         
-        # Add source ID if provided
-        if source_id:
-            properties["sourceId"] = source_id
-            
         # Add custom properties
         if node.properties:
             for prop in node.properties:
@@ -170,6 +167,11 @@ class KnowledgeGraphImporter:
                 # If there's a name property, update the name
                 if key.lower() == "name":
                     properties["name"] = prop.value
+        
+        # Last, because the model can also return properties with these names
+        properties["id"] = node.id
+        if source_id:
+            properties["sourceId"] = source_id
                     
         return properties
     
@@ -184,18 +186,17 @@ class KnowledgeGraphImporter:
         Returns:
             Dict: Relationship properties as a dictionary
         """
-        # Start with basic properties
         properties = {}
         
-        # Add source ID if provided
-        if source_id:
-            properties["sourceId"] = source_id
-            
         # Add custom properties
         if rel.properties:
             for prop in rel.properties:
                 key = self._format_property_key(prop.key)
                 properties[key] = prop.value
+        
+        # Last, because the model can also return a property with this name
+        if source_id:
+            properties["sourceId"] = source_id
                     
         return properties
     
