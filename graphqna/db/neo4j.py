@@ -11,6 +11,7 @@ from neo4j import (
     Session,
     Result,
     Transaction,
+    WRITE_ACCESS,
     AsyncDriver,
     AsyncSession,
     AsyncTransaction,
@@ -176,9 +177,12 @@ class Neo4jDatabase:
         return self._async_driver
 
     @contextmanager
-    def session(self) -> Generator[Session, None, None]:
+    def session(self, access_mode: str = WRITE_ACCESS) -> Generator[Session, None, None]:
         """
         Get a database session using context manager pattern.
+        
+        Args:
+            access_mode: neo4j.READ_ACCESS or neo4j.WRITE_ACCESS
         
         Yields:
             Session: Neo4j session
@@ -189,7 +193,10 @@ class Neo4jDatabase:
                 result = session.run("MATCH (n) RETURN count(n)")
             ```
         """
-        session = self.get_driver().session(database=self._settings.neo4j.database)
+        session = self.get_driver().session(
+            database=self._settings.neo4j.database,
+            default_access_mode=access_mode,
+        )
         try:
             yield session
         finally:
