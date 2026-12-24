@@ -10,6 +10,24 @@ import pytest
 INGEST = Path(__file__).resolve().parents[2] / "graphqna/ingest"
 
 
+class Neo4jError(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+class Driver:
+    """Writes down the Cypher that it gets, and answers with the given errors first."""
+
+    def __init__(self, *errors):
+        self.queries, self.errors = [], list(errors)
+
+    def execute_query(self, query_, database_=None, **parameters):
+        self.queries.append((" ".join(query_.split()), database_, parameters))
+        if self.errors:
+            raise Neo4jError(self.errors.pop(0))
+
+
 class Neo4jWriter:
     """Like the one of neo4j-graphrag: an error from Neo4j is only a status."""
 
@@ -23,13 +41,16 @@ class Neo4jWriter:
 
 
 class SimpleKGPipeline:
-    """Runs only the writer."""
+    """Runs only the splitter, the embedder and the writer."""
 
     def __init__(self, **kwargs):
-        self.writer = kwargs["kg_writer"]
+        self.options = kwargs
+        self.runs.append(self)
 
     async def run_async(self, text):
-        await self.writer.run(graph=text)
+        self.chunks = (await self.options["text_splitter"].run(text)).chunks
+        self.vectors = [self.options["embedder"].embed_query(chunk.text) for chunk in self.chunks]
+        await self.options["kg_writer"].run(graph=text)
 
 
 class ChatOpenAI:
@@ -50,6 +71,7 @@ class ChatOpenAI:
 @pytest.fixture
 def ingest(monkeypatch):
     """The modules of the ingestion, without the Neo4j and OpenAI libraries."""
+    monkeypatch.setattr(SimpleKGPipeline, "runs", [], raising=False)
     stubs = {
         "langchain_openai": {"ChatOpenAI": ChatOpenAI},
         "langchain_core": {},
@@ -57,9 +79,16 @@ def ingest(monkeypatch):
             "SystemMessage": lambda content: content,
             "HumanMessage": lambda content: content,
         },
+        "neo4j": {},
+        "neo4j.exceptions": {"Neo4jError": Neo4jError},
         "neo4j_graphrag": {},
         "neo4j_graphrag.components": {},
         "neo4j_graphrag.components.kg_writer": {"Neo4jWriter": Neo4jWriter},
+        "neo4j_graphrag.components.text_splitters": {},
+        "neo4j_graphrag.components.text_splitters.base": {"TextSplitter": object},
+        "neo4j_graphrag.components.types": {"TextChunk": SimpleNamespace, "TextChunks": SimpleNamespace},
+        "neo4j_graphrag.embeddings": {},
+        "neo4j_graphrag.embeddings.base": {"Embedder": object},
         "neo4j_graphrag.experimental": {},
         "neo4j_graphrag.experimental.pipeline": {},
         "neo4j_graphrag.experimental.pipeline.kg_builder": {"SimpleKGPipeline": SimpleKGPipeline},
@@ -105,10 +134,11 @@ SETTINGS = SimpleNamespace(
 )
 
 
-def _build(ingest, chunks, advanced_kg=True):
+def _build(ingest, chunks, advanced_kg=True, driver=None):
+    driver = driver or Driver()
     pipeline = object.__new__(ingest.pipeline.IngestionPipeline)
     pipeline.settings = SETTINGS
-    pipeline.db = SimpleNamespace(get_driver=lambda: "driver")
+    pipeline.db = SimpleNamespace(get_driver=lambda: driver)
     pipeline.llm = None
     pipeline.embedder = SimpleNamespace(embedder=None)
     pipeline.detected_schema = ingest.kg_builder.Schema(labels=[], relationshipTypes=[])
@@ -116,7 +146,10 @@ def _build(ingest, chunks, advanced_kg=True):
     document = SimpleNamespace(
         text=" ".join(chunks),
         metadata=SimpleNamespace(mime_type="text/markdown"),
-        chunks=[SimpleNamespace(id=str(i), text=text) for i, text in enumerate(chunks)],
+        chunks=[
+            SimpleNamespace(id=str(i), text=text, index=i, metadata={"element_id": f"4:x:{i}"})
+            for i, text in enumerate(chunks)
+        ],
     )
     return asyncio.run(pipeline._build_knowledge_graph(document, advanced_kg))
 
@@ -145,6 +178,55 @@ def test_a_graph_that_neo4j_refuses_is_an_error(ingest, monkeypatch, advanced_kg
     result = _build(ingest, ["stoneware"], advanced_kg)
     assert result["status"] == "error"
     assert "no procedure apoc.x" in result["message"]
+
+
+@pytest.mark.parametrize("advanced_kg", [True, False])
+def test_the_library_does_not_store_the_passages_again(ingest, advanced_kg):
+    """It split the document itself, and every search found the same passages twice."""
+    driver = Driver()
+    _build(ingest, ["stoneware", "porcelain"], advanced_kg, driver)
+    [run] = SimpleKGPipeline.runs
+    given = [(chunk.text, chunk.index, chunk.metadata) for chunk in run.chunks]
+    assert given == [
+        ("stoneware", 0, {"stored_chunk": "4:x:0"}),
+        ("porcelain", 1, {"stored_chunk": "4:x:1"}),
+    ]
+    assert all(run.vectors), "Neo4j refuses an empty vector"
+
+    names = run.options["lexical_graph_config"]
+    copies = {names["chunk_node_label"], names["document_node_label"]}
+    assert len(copies) == 2 and copies.isdisjoint({"Chunk", "Document"}), "the index must not see the copies"
+    assert names["node_to_chunk_relationship_type"] == "FROM_CHUNK"
+
+    [(query, database, parameters)] = driver.queries
+    assert (database, parameters) == ("kiln", {"stored_chunks": ["4:x:0", "4:x:1"]})
+    assert f"MATCH (copy:{names['chunk_node_label']}) WHERE copy.stored_chunk IN $stored_chunks" in query
+    assert f"(copy)-[:PART_OF_DOCUMENT]->(document:{names['document_node_label']})" in query
+    assert "MERGE (entity)-[:FROM_CHUNK]->(chunk)" in query
+    assert query.endswith("DETACH DELETE copy, document")
+
+
+@pytest.mark.parametrize(
+    "errors, tries, status",
+    [
+        (["Statement.EntityNotFound"], 2, "success"),
+        (["Statement.EntityNotFound"] * 4, 5, "success"),
+        (["Statement.EntityNotFound"] * 9, 5, "error"),
+        (["Statement.SyntaxError"], 1, "error"),
+    ],
+)
+def test_a_second_ingest_at_the_same_time_does_no_harm(ingest, monkeypatch, errors, tries, status):
+    """The library merges equal entities in the whole database, also those of the other ingest."""
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(ingest.kg_writer.asyncio, "sleep", sleep)
+    driver = Driver(*(f"Neo.ClientError.{error}" for error in errors))
+    assert _build(ingest, ["stoneware"], driver=driver)["status"] == status
+    assert len(driver.queries) == tries and driver.queries == driver.queries[:1] * tries
+    assert len(waits) == tries - 1 and all(waits) and sum(waits) < 5
 
 
 def test_the_library_still_sees_the_inputs_of_the_writer(ingest):
