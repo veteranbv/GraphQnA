@@ -70,10 +70,17 @@ class NoEmbeddings(Embedder):
 
 
 def _relationship_keys(graph: Neo4jGraph) -> List[str]:
-    names = {node.id: node.properties.get("name") for node in graph.nodes}
-    ends = [(r, names.get(r.start_node_id), names.get(r.end_node_id)) for r in graph.relationships]
+    named = {
+        node.id: (node.label, node.properties["name"])
+        for node in graph.nodes
+        if node.properties.get("name") is not None
+    }
     return sorted(
-        {relationship_key(a, r.type, b) for r, a, b in ends if a is not None and b is not None}
+        {
+            relationship_key(*named[r.start_node_id], r.type, *named[r.end_node_id])
+            for r in graph.relationships
+            if r.start_node_id in named and r.end_node_id in named
+        }
     )
 
 

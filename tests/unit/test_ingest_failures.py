@@ -357,17 +357,24 @@ def test_the_old_version_goes_when_the_new_graph_is_stored(ingest, monkeypatch, 
         driver.queries.append(("import", source, version, tx))
         return 2, 1
 
-    def node(id_, **properties):
-        return SimpleNamespace(id=id_, properties=properties)
+    def node(id_, label, **properties):
+        return SimpleNamespace(id=id_, label=label, properties=properties)
 
     def link(start, type_, end):
         return SimpleNamespace(start_node_id=start, type=type_, end_node_id=end)
 
     graph = {
-        "nodes": [node("1", name="Raku"), node("2", name="Paris"), node("3"), node("4", name="Raku")],
+        "nodes": [
+            node("1", "Clay", name="Raku"),
+            node("2", "City", name="Paris"),
+            node("3", "Chunk"),
+            node("4", "Clay", name="Raku"),
+            node("5", "Person", name="Paris"),
+        ],
         "relationships": [
             link("1", "NEEDS", "2"),
             link("4", "NEEDS", "2"),
+            link("1", "NEEDS", "5"),
             link("2", "HAS", "1"),
             link("1", "FROM_CHUNK", "3"),
             link("3", "NEXT", "1"),
@@ -379,7 +386,13 @@ def test_the_old_version_goes_when_the_new_graph_is_stored(ingest, monkeypatch, 
     result = _build(ingest, ["stoneware", "empty", "porcelain"], advanced_kg, driver, pipeline)
     ours = ("model", "start", "replace", "import")
     steps = [query if query[0] in ours else query[0][:5] for query in driver.queries]
-    start = ("start", "v3", ["Paris -HAS-> Raku", "Raku -NEEDS-> Paris"])
+    # The city and the person are two entities
+    keys = [
+        "(City Paris) -HAS-> (Clay Raku)",
+        "(Clay Raku) -NEEDS-> (City Paris)",
+        "(Clay Raku) -NEEDS-> (Person Paris)",
+    ]
+    start = ("start", "v3", keys)
     write = ["lock", start, "write", "MATCH", ("replace", "v3")]
     if advanced_kg:
         model = [("model", text) for text in ("stoneware", "empty", "porcelain")]

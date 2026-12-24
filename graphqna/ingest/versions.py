@@ -34,8 +34,11 @@ COUNTER = "__IngestVersion__"
 _waiting = ThreadPoolExecutor(max_workers=1)
 
 
-def relationship_key(source: Any, type_: str, target: Any) -> str:
-    return f"{source} -{type_}-> {target}"
+def relationship_key(
+    source_label: str, source: Any, type_: str, target_label: str, target: Any
+) -> str:
+    # neo4j-graphrag merges two entities when they have the same label and the same name
+    return f"({source_label} {source}) -{type_}-> ({target_label} {target})"
 
 
 def _one_node(tx: Any, label: str) -> None:
@@ -115,7 +118,8 @@ class DocumentVersions:
         """
         Check whether this text, and no other version of the document, is in the database.
 
-        Other settings for the embeddings or the chunks make it another version.
+        Other settings for the embeddings or the chunks make it another version, because a
+        search with these settings does not find the stored chunks.
         """
         query = f"""
         MATCH (d:{self.settings.graph.document_label} {{source: $source}})
@@ -201,16 +205,18 @@ class DocumentVersions:
         part_of, from_chunk = graph.part_of_document_rel, graph.from_chunk_rel
         # Relationships between entities that both stay. A document without a list was stored
         # before there were lists. If it mentions both entities, it may be the source.
-        # The relationships of the new version are still separate ones.
+        # The relationships of the new version are still separate ones. Most keys have an internal
+        # label, so they are in no list.
         relationships = f"""
         MATCH (old:{graph.document_label}) WHERE elementId(old) IN $ids
         MATCH (old)<-[:{part_of}]-(chunk)<-[:{from_chunk}]-(a)-[r]->(b)-[:{from_chunk}]->(chunk)
-        WITH old, a, r, b,
-             toStringOrNull(a.name) + ' -' + type(r) + '-> ' + toStringOrNull(b.name) AS key
-        WHERE key IN old.{RELATIONSHIPS} AND NOT EXISTS {{
+        WITH old, a, r, b, reduce(keys = [], x IN labels(a) | keys + [y IN labels(b) |
+            '(' + x + ' ' + toStringOrNull(a.name) + ') -' + type(r)
+            + '-> (' + y + ' ' + toStringOrNull(b.name) + ')']) AS keys
+        WHERE any(key IN keys WHERE key IN old.{RELATIONSHIPS}) AND NOT EXISTS {{
             MATCH (a)-[:{from_chunk}]->(c)-[:{part_of}]->(other)
             WHERE NOT elementId(other) IN $ids
-              AND (key IN other.{RELATIONSHIPS}
+              AND (any(key IN keys WHERE key IN other.{RELATIONSHIPS})
                    OR (other.{RELATIONSHIPS} IS NULL AND EXISTS {{ (b)-[:{from_chunk}]->(c) }}))
         }}
         WITH DISTINCT r
@@ -252,9 +258,11 @@ class DocumentVersions:
             tx.run(query, ids=ids, versions=versions).consume()
 
     def _checksum(self, document: Document) -> str:
-        chunking = self.settings.chunking
+        vector, chunking = self.settings.vector, self.settings.chunking
         version = [
             self.settings.llm.embedding_model,
+            vector.dimensions,
+            vector.embedding_property,
             chunking.chunk_size,
             chunking.chunk_overlap,
             document.text,

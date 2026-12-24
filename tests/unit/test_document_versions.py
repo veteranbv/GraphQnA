@@ -44,9 +44,10 @@ class Database:
         return SimpleNamespace(single=lambda: self.found, consume=lambda: None)
 
 
-def _settings(model="m", chunk_size=1000, chunk_overlap=200):
+def _settings(model="m", dimensions=3, embedding_property="embedding", chunk_size=1000, chunk_overlap=200):
     return SimpleNamespace(
         llm=SimpleNamespace(embedding_model=model),
+        vector=SimpleNamespace(dimensions=dimensions, embedding_property=embedding_property),
         chunking=SimpleNamespace(chunk_size=chunk_size, chunk_overlap=chunk_overlap),
         graph=SimpleNamespace(
             document_label="Document", part_of_document_rel="PART_OF_DOCUMENT", from_chunk_rel="FROM_CHUNK"
@@ -77,15 +78,17 @@ def test_a_document_is_stored_when_there_is_only_this_version(stored):
 
 
 def test_the_text_and_the_settings_make_the_version():
-    """After a change of the embedding model the stored vectors are of no use."""
+    """After a change of the embedding settings, a search does not find the stored vectors."""
     others = [
         _checksum("text."),
         _checksum("text\ud800"),
         _checksum(model="n"),
+        _checksum(dimensions=4),
+        _checksum(embedding_property="vector"),
         _checksum(chunk_size=999),
         _checksum(chunk_overlap=199),
     ]
-    assert len({_checksum(), *others}) == 6
+    assert len({_checksum(), *others}) == 8
 
 
 def test_versions_that_started_earlier_are_replaced():
@@ -155,14 +158,15 @@ def test_what_another_document_supports_stays():
     assert relationships.startswith(
         "MATCH (old:Document) WHERE elementId(old) IN $ids "
         "MATCH (old)<-[:PART_OF_DOCUMENT]-(chunk)<-[:FROM_CHUNK]-(a)-[r]->(b)-[:FROM_CHUNK]->(chunk) "
-        "WITH old, a, r, b, "
-        "toStringOrNull(a.name) + ' -' + type(r) + '-> ' + toStringOrNull(b.name) AS key "
+        "WITH old, a, r, b, reduce(keys = [], x IN labels(a) | keys + [y IN labels(b) | "
+        "'(' + x + ' ' + toStringOrNull(a.name) + ') -' + type(r) "
+        "+ '-> (' + y + ' ' + toStringOrNull(b.name) + ')']) AS keys "
     )
-    assert versions.relationship_key("a", "X", "b") == "a -X-> b"
-    assert "WHERE key IN old.__relationships AND NOT EXISTS {" in relationships
+    assert versions.relationship_key("A", "a", "X", "B", "b") == "(A a) -X-> (B b)"
+    assert "WHERE any(key IN keys WHERE key IN old.__relationships) AND NOT EXISTS {" in relationships
     assert (
-        "WHERE NOT elementId(other) IN $ids AND (key IN other.__relationships OR (other.__relationships IS NULL "
-        "AND EXISTS { (b)-[:FROM_CHUNK]->(c) }))" in relationships
+        "WHERE NOT elementId(other) IN $ids AND (any(key IN keys WHERE key IN other.__relationships) "
+        "OR (other.__relationships IS NULL AND EXISTS { (b)-[:FROM_CHUNK]->(c) }))" in relationships
     )
     assert relationships.endswith("WITH DISTINCT r DELETE r")
 
