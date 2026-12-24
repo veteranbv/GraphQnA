@@ -26,7 +26,7 @@ class Database:
 
     def execute_read(self, query, params=None):
         self.transactions.append([(" ".join(query.split()), params)])
-        return [{"stored": self.stored, "version": "17-a"}]
+        return [{"stored": self.stored}]
 
     @contextmanager
     def session(self):
@@ -35,7 +35,8 @@ class Database:
     def execute_write(self, work, *args):
         self.transactions.append([])
         if isinstance(work, str):
-            return self.run(work, **args[0])
+            self.run(work, **args[0])
+            return self.found
         return work(SimpleNamespace(run=self.run), *args)
 
     def run(self, query, **params):
@@ -87,58 +88,68 @@ def test_the_text_and_the_settings_make_the_version():
     assert len({_checksum(), *others}) == 6
 
 
-def test_versions_are_ordered_by_the_start_of_the_ingest():
-    db = Database()
-    assert versions.DocumentVersions(db, _settings()).new_version() == "17-a"
-    assert db.transactions == [
-        [("RETURN toString(datetime().epochMillis) + '-' + randomUUID() AS version", None)]
-    ]
-
-
-def test_only_versions_that_started_earlier_are_replaced():
+def test_versions_that_started_earlier_are_replaced():
     """Two ingests of the same file deleted the documents of each other, and both reported success."""
-    db = Database(found={"too_late": False, "ids": ["4:x:1", "4:x:2"], "versions": ["v1"]})
-    versions.DocumentVersions(db, _settings()).replace_older("v3", ["a -X-> b"])
-    [[(find, params), *deletes]] = db.transactions
-    assert find.startswith("MATCH (new:Document {version: $version}) SET new.__relationships = $relationships ")
-    assert "OPTIONAL MATCH (other:Document {source: new.source}) WHERE other <> new WITH" in find
-    assert "[d IN others WHERE d.version IS NULL OR d.version < new.version] AS older" in find
-    # The ingest of a newer version that is not complete can still fail
-    assert "any(d IN others WHERE d.version > new.version AND properties(d).checksum IS NOT NULL) AS too_late" in find
-    assert "CASE WHEN too_late THEN [new] ELSE older END AS outdated" in find
-    assert params == {"version": "v3", "relationships": ["a -X-> b"]}
+    db = Database(found={"ids": ["4:x:1", "4:x:2"], "versions": ["v1"]})
+    versions.DocumentVersions(db, _settings()).replace_older("v3", lambda tx: tx.run("facts"))
+    [[(find, params), *deletes, facts]] = db.transactions
+    assert find == (
+        "MATCH (new:Document {version: $version}) MATCH (old:Document {source: new.source}) "
+        "WHERE old.version IS NULL OR old.version < new.version "
+        "RETURN collect(elementId(old)) AS ids, collect(old.version) AS versions"
+    )
+    assert params == {"version": "v3"}
     assert len(deletes) == 5
-    assert all(p == {"version": "v3", "ids": ["4:x:1", "4:x:2"], "versions": ["v1"]} for _, p in deletes)
-
-
-@pytest.mark.parametrize(
-    "found, deletes",
-    [(None, 0), ({"too_late": True, "ids": ["4:x:3"], "versions": ["v3"]}, 5)],
-)
-def test_an_ingest_that_was_overtaken_is_an_error(found, deletes):
-    db = Database(found=found)
-    with pytest.raises(RuntimeError, match="a later ingest of the same file has finished"):
-        versions.DocumentVersions(db, _settings()).replace_older("v3", [])
-    assert len(db.transactions[0]) == 1 + deletes
+    assert all(p == {"ids": ["4:x:1", "4:x:2"], "versions": ["v1"]} for _, p in deletes)
+    # In the same transaction, so that the old version stays when the facts cannot be written
+    assert facts == ("facts", {})
 
 
 def test_the_first_version_deletes_nothing():
-    db = Database(found={"too_late": False, "ids": [], "versions": []})
-    versions.DocumentVersions(db, _settings()).replace_older("v3", [])
-    assert len(db.transactions[0]) == 1
+    db = Database(found={"ids": [], "versions": []})
+    versions.DocumentVersions(db, _settings()).replace_older("v3", lambda tx: tx.run("facts"))
+    assert [query for query, _ in db.transactions[0][1:]] == ["facts"]
+
+
+def test_a_version_starts_with_its_relationships():
+    db = Database(found={"id": "4:x:3", "too_late": False})
+    versions.DocumentVersions(db, _settings()).start("v3", ["a -X-> b"])
+    [[(query, params)]] = db.transactions
+    assert query == (
+        "MATCH (new:Document {version: $version}) SET new.__relationships = $relationships "
+        "RETURN elementId(new) AS id, EXISTS { MATCH (d:Document {source: new.source}) "
+        # The ingest of a newer version that is not complete can still fail
+        "WHERE d.version > new.version AND properties(d).checksum IS NOT NULL } AS too_late"
+    )
+    assert params == {"version": "v3", "relationships": ["a -X-> b"]}
+
+
+@pytest.mark.parametrize("found, deletes", [(None, 0), ({"id": "4:x:3", "too_late": True}, 5)])
+def test_an_ingest_that_was_overtaken_is_an_error(found, deletes):
+    db = Database(found=found)
+    with pytest.raises(RuntimeError, match="a later ingest of the same file has finished"):
+        versions.DocumentVersions(db, _settings()).start("v3", [])
+    [[_, *queries]] = db.transactions
+    assert len(queries) == deletes
+    assert all(params == {"ids": ["4:x:3"], "versions": ["v3"]} for _, params in queries)
 
 
 def test_a_finished_version_gets_its_checksum():
-    db = Database()
+    db = Database(found={"version": "v3"})
     versions.DocumentVersions(db, _settings()).finish(_document(), "v3")
     [[(query, params)]] = db.transactions
-    assert query == "MATCH (d:Document {version: $version}) SET d.checksum = $checksum"
+    assert query == "MATCH (d:Document {version: $version}) SET d.checksum = $checksum RETURN d.version AS version"
     assert params == {"version": "v3", "checksum": _checksum()}
 
 
+def test_a_version_that_is_gone_is_not_finished():
+    with pytest.raises(RuntimeError, match="was removed during the ingest"):
+        versions.DocumentVersions(Database(), _settings()).finish(_document(), "v3")
+
+
 def test_what_another_document_supports_stays():
-    db = Database(found={"too_late": False, "ids": ["4:x:1"], "versions": ["v1"]})
-    versions.DocumentVersions(db, _settings()).replace_older("v3", [])
+    db = Database(found={"ids": ["4:x:1"], "versions": ["v1"]})
+    versions.DocumentVersions(db, _settings()).replace_older("v3", lambda tx: None)
     relationships, documents, copies, fact_links, facts = [query for query, _ in db.transactions[0][1:]]
 
     assert relationships.startswith(
@@ -149,9 +160,8 @@ def test_what_another_document_supports_stays():
     )
     assert versions.relationship_key("a", "X", "b") == "a -X-> b"
     assert "WHERE key IN old.__relationships AND NOT EXISTS {" in relationships
-    assert "NOT elementId(other) IN $ids AND coalesce(other.version, '') <> $version" in relationships
     assert (
-        "AND (key IN other.__relationships OR (other.__relationships IS NULL "
+        "WHERE NOT elementId(other) IN $ids AND (key IN other.__relationships OR (other.__relationships IS NULL "
         "AND EXISTS { (b)-[:FROM_CHUNK]->(c) }))" in relationships
     )
     assert relationships.endswith("WITH DISTINCT r DELETE r")
@@ -181,8 +191,8 @@ class LockingDatabase:
     @contextmanager
     def session(self):
         yield SimpleNamespace(
-            execute_write=lambda work: work(SimpleNamespace(run=self.run)),
-            begin_transaction=lambda: SimpleNamespace(run=self.run, rollback=self.rollback),
+            execute_write=lambda work, *args: work(SimpleNamespace(run=self.run), *args),
+            begin_transaction=self.begin_transaction,
         )
         self.steps.append("close")
 
@@ -191,7 +201,18 @@ class LockingDatabase:
         if query.startswith("MERGE"):
             assert self.lock.acquire(timeout=10)
         self.steps.append(query)
-        return SimpleNamespace(consume=lambda: None)
+        return SimpleNamespace(consume=lambda: None, single=lambda: {"version": "17"})
+
+    @contextmanager
+    def counting(self):
+        """Closing a transaction without a commit is a rollback."""
+        yield SimpleNamespace(run=self.run, commit=lambda: self.steps.append("commit"))
+        self.lock.release()
+
+    def begin_transaction(self):
+        transaction = self.counting()
+        transaction.run, transaction.rollback = self.run, self.rollback
+        return transaction
 
     def rollback(self):
         self.steps.append("rollback")
@@ -204,12 +225,32 @@ def test_the_lock_is_a_transaction_that_stores_nothing():
     lock.release()
     asyncio.run(lock.acquire())
     assert db.steps == [
-        "CREATE CONSTRAINT __IngestLock__ IF NOT EXISTS FOR (lock:__IngestLock__) REQUIRE lock.id IS UNIQUE",
+        "CREATE CONSTRAINT __IngestLock__ IF NOT EXISTS FOR (n:__IngestLock__) REQUIRE n.id IS UNIQUE",
         "MERGE (:__IngestLock__ {id: 1})",
     ]
     lock.release()
     lock.release()
     assert db.steps[2:] == ["rollback", "close"]
+
+
+def test_the_number_of_a_version_is_higher_than_all_before_it():
+    """Two ingests that started in the same millisecond had no order, and the older text could win."""
+    db = LockingDatabase()
+    with versions.DocumentVersions(db, _settings()).new_version() as version:
+        # The next ingest has to wait until this one has read its file
+        assert (version, db.lock.locked()) == ("17", True)
+        db.steps.append("read")
+    assert not db.lock.locked()
+    assert db.steps == [
+        "CREATE CONSTRAINT __IngestVersion__ IF NOT EXISTS FOR (n:__IngestVersion__) REQUIRE n.id IS UNIQUE",
+        "MERGE (counter:__IngestVersion__ {id: 1}) SET counter.locked = true "
+        "WITH counter, properties(counter).last AS last, datetime().epochMillis AS now "
+        "SET counter.last = CASE WHEN last >= now THEN last + 1 ELSE now END "
+        "RETURN toString(counter.last) AS version",
+        "read",
+        "commit",
+        "close",
+    ]
 
 
 def test_a_batch_waits_without_stopping_the_event_loop():

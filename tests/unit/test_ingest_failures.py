@@ -2,6 +2,7 @@ import asyncio
 import importlib.util
 import inspect
 import sys
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -30,6 +31,8 @@ class Neo4jWriter:
 
     async def run(self, graph, lexical_graph_config="default"):
         self.driver.queries.append(("write", graph))
+        if isinstance(self.result, Exception):
+            raise self.result
         return self.result
 
 
@@ -138,7 +141,8 @@ def _pipeline(ingest, driver):
     pipeline.llm = None
     pipeline.embedder = SimpleNamespace(embedder=None)
     pipeline.versions = SimpleNamespace(
-        replace_older=lambda version, relationships: driver.queries.append(("replace", version, relationships))
+        start=lambda version, relationships: driver.queries.append(("start", version, relationships)),
+        replace_older=lambda version, write_facts: (driver.queries.append(("replace", version)), write_facts("tx")),
     )
     pipeline.detected_schema = ingest.kg_builder.Schema(labels=[], relationshipTypes=[])
     pipeline.kg_builder = ingest.kg_builder.KnowledgeGraphBuilder(settings=SETTINGS)
@@ -186,14 +190,33 @@ def test_a_document_without_chunks_is_no_error(ingest):
     assert _build(ingest, [])["status"] == "success"
 
 
+@pytest.mark.parametrize("cleanup_fails", [True, False])
 @pytest.mark.parametrize("advanced_kg", [True, False])
-def test_a_graph_that_neo4j_refuses_is_an_error(ingest, monkeypatch, advanced_kg):
+@pytest.mark.parametrize(
+    "refused",
+    [
+        SimpleNamespace(status="FAILURE", metadata={"error": "no procedure apoc.x"}),
+        OSError("no procedure apoc.x"),
+    ],
+)
+def test_a_graph_that_neo4j_refuses_is_an_error(ingest, monkeypatch, refused, advanced_kg, cleanup_fails):
+    """The old version stays, and the nodes that were written go. They can be there without a link."""
     assert _build(ingest, ["stoneware"], advanced_kg)["status"] == "success"
-    refused = SimpleNamespace(status="FAILURE", metadata={"error": "no procedure apoc.x"})
     monkeypatch.setattr(Neo4jWriter, "result", refused)
-    result = _build(ingest, ["stoneware"], advanced_kg)
+    monkeypatch.setattr(SimpleKGPipeline, "graph", {"nodes": [SimpleNamespace(id="run:1", properties={})], "relationships": []})
+    if cleanup_fails:
+        monkeypatch.setattr(ingest.kg_writer.CheckedNeo4jWriter, "_remove", None)
+    driver = Driver()
+    result = _build(ingest, ["stoneware"], advanced_kg, driver)
     assert result["status"] == "error"
     assert "no procedure apoc.x" in result["message"]
+    assert "replace" not in [query[0] for query in driver.queries]
+    if not cleanup_fails:
+        query = (
+            "MATCH (n:__KGBuilder__) WHERE n.__tmp_internal_id IN $ids OR n.id IN $ids "
+            "DETACH DELETE n"
+        )
+        assert driver.queries[-1] == (query, "kiln", {"ids": ["run:1"]})
 
 
 @pytest.mark.parametrize("advanced_kg", [True, False])
@@ -215,7 +238,7 @@ def test_the_library_does_not_store_the_passages_again(ingest, advanced_kg):
     assert all(label.startswith("__") for label in copies), "the kg methods hide only these labels from the model"
     assert names["node_to_chunk_relationship_type"] == "FROM_CHUNK"
 
-    query, database, parameters = driver.queries[-1]
+    query, database, parameters = driver.queries[-2]
     assert (database, parameters) == ("kiln", {"version": "v3"})
     assert query.startswith(
         f"MATCH (copy:{names['chunk_node_label']} {{version: $version}}) "
@@ -250,7 +273,7 @@ def test_the_database_is_cleared_only_for_a_file_that_can_be_read(ingest, tmp_pa
         return {"status": "success"}
 
     pipeline._process_document = process
-    pipeline.versions = SimpleNamespace(new_version=lambda: "v3")
+    pipeline.versions = SimpleNamespace(new_version=lambda: nullcontext("v3"))
     result = asyncio.run(pipeline.ingest_document(tmp_path / name, clear_database=True))
     assert events == cleared + ["stoneware"] * len(cleared)
     assert result["status"] == ("success" if cleared else "error")
@@ -284,10 +307,12 @@ def test_only_a_document_with_its_graph_is_complete(ingest, monkeypatch, tmp_pat
         steps.append(("graph", version))
         return outcome(graph)
 
+    @contextmanager
     def new_version():
-        # An ingest that starts now and is faster must not lose against an older text
+        # The next ingest waits until this one has read the file, so its text is not older
         (tmp_path / "a.md").write_text("new text")
-        return "v3"
+        yield "v3"
+        (tmp_path / "a.md").write_text("text of the next ingest")
 
     monkeypatch.setattr(ingest.pipeline, "WriteLock", lambda db: lock)
     pipeline = object.__new__(ingest.pipeline.IngestionPipeline)
@@ -319,8 +344,8 @@ def test_only_a_document_with_its_graph_is_complete(ingest, monkeypatch, tmp_pat
 
 
 @pytest.mark.parametrize("advanced_kg", [True, False])
-def test_the_old_version_goes_between_the_model_and_the_new_graph(ingest, monkeypatch, advanced_kg):
-    """The model can fail, so it comes first. The library keeps old values of an entity, so the old one goes first."""
+def test_the_old_version_goes_when_the_new_graph_is_stored(ingest, monkeypatch, advanced_kg):
+    """A failure before that must not cost the old graph."""
     driver = Driver()
     pipeline = _pipeline(ingest, driver)
 
@@ -328,8 +353,8 @@ def test_the_old_version_goes_between_the_model_and_the_new_graph(ingest, monkey
         driver.queries.append(("model", text))
         return SimpleNamespace(nodes=["n"] * (text != "empty"), relationships=[])
 
-    def write_facts(kg, source, version):
-        driver.queries.append(("import", source, version))
+    def write_facts(kg, source, version, tx):
+        driver.queries.append(("import", source, version, tx))
         return 2, 1
 
     def node(id_, **properties):
@@ -352,11 +377,13 @@ def test_the_old_version_goes_between_the_model_and_the_new_graph(ingest, monkey
     pipeline.kg_builder.extract_knowledge_graph = extract
     pipeline.kg_importer = SimpleNamespace(import_knowledge_graph=write_facts)
     result = _build(ingest, ["stoneware", "empty", "porcelain"], advanced_kg, driver, pipeline)
-    steps = [query if query[0] in ("model", "replace", "import") else query[0][:5] for query in driver.queries]
-    write = ["lock", ("replace", "v3", ["Paris -HAS-> Raku", "Raku -NEEDS-> Paris"]), "write", "MATCH"]
+    ours = ("model", "start", "replace", "import")
+    steps = [query if query[0] in ours else query[0][:5] for query in driver.queries]
+    start = ("start", "v3", ["Paris -HAS-> Raku", "Raku -NEEDS-> Paris"])
+    write = ["lock", start, "write", "MATCH", ("replace", "v3")]
     if advanced_kg:
         model = [("model", text) for text in ("stoneware", "empty", "porcelain")]
-        assert steps == [*model, *write, ("import", "0", "v3"), ("import", "2", "v3")]
+        assert steps == [*model, *write, ("import", "0", "v3", "tx"), ("import", "2", "v3", "tx")]
         assert (result["nodes"], result["relationships"]) == (4, 2)
     else:
         assert steps == write
@@ -373,10 +400,20 @@ def test_an_ingest_that_was_overtaken_writes_nothing(ingest, advanced_kg):
     driver = Driver()
     pipeline = _pipeline(ingest, driver)
 
-    def replace_older(version, relationships):
+    def start(version, relationships):
         raise RuntimeError("a later ingest has finished")
 
-    pipeline.versions.replace_older = replace_older
+    pipeline.versions.start = start
     result = _build(ingest, ["stoneware"], advanced_kg, driver, pipeline)
     assert result["status"] == "error" and "a later ingest has finished" in result["message"]
     assert driver.queries == [("lock",)]
+
+
+def test_facts_are_counted_once_when_the_transaction_runs_again(ingest):
+    """The driver repeats it after a deadlock."""
+    pipeline = _pipeline(ingest, Driver())
+    pipeline.kg_builder.extract_knowledge_graph = lambda text, schema: SimpleNamespace(nodes=["n"])
+    pipeline.kg_importer = SimpleNamespace(import_knowledge_graph=lambda *arguments: (2, 1))
+    pipeline.versions.replace_older = lambda version, write_facts: [write_facts("tx"), write_facts("tx")]
+    result = _build(ingest, ["stoneware"], pipeline=pipeline)
+    assert (result["nodes"], result["relationships"]) == (2, 1)

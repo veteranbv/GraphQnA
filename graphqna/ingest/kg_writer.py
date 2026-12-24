@@ -6,8 +6,9 @@ pipeline the same chunks, and then move the links of the entities to the stored 
 Otherwise every search finds each passage twice.
 """
 
+from contextlib import suppress
 from functools import wraps
-from typing import Any, Dict, Iterator, List
+from typing import Any, Callable, Dict, Iterator, List
 
 try:
     from neo4j_graphrag.components.kg_writer import Neo4jWriter
@@ -77,13 +78,13 @@ def _relationship_keys(graph: Neo4jGraph) -> List[str]:
 
 
 class CheckedNeo4jWriter(Neo4jWriter):
-    """Replaces the older versions of the document, and removes the copies.
+    """Removes the copies, and replaces the older versions of the document.
 
-    The older versions go after the last call of the model, because a failed call must not cost
-    the old graph. They go before the new entities come, because neo4j-graphrag merges entities
-    with the same name and keeps the properties of the older one.
+    The older versions go when the new graph is stored, so a failure does not cost the old one.
+    After this, neo4j-graphrag merges entities with the same name and keeps the properties of the
+    older one. So the older versions must go before that.
 
-    The lock stays, because the entities are merged after this. The caller releases it.
+    The caller releases the lock when the entities are merged.
 
     It raises an exception when Neo4j refuses the graph. The Neo4jWriter only returns a status,
     and the pipeline does not look at it.
@@ -96,6 +97,7 @@ class CheckedNeo4jWriter(Neo4jWriter):
         versions: DocumentVersions,
         version: str,
         lock: WriteLock,
+        write_facts: Callable[[Any], None],
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
@@ -103,18 +105,35 @@ class CheckedNeo4jWriter(Neo4jWriter):
         self.versions = versions
         self.version = version
         self.lock = lock
+        self.write_facts = write_facts
 
     @wraps(Neo4jWriter.run)  # The pipeline reads its inputs from the signature
     async def run(self, graph, *args, **kwargs):
         graph = Neo4jGraph.model_validate(graph)  # The pipeline gives a dict
         await self.lock.acquire()
-        self.versions.replace_older(self.version, _relationship_keys(graph))
-        result = await super().run(graph, *args, **kwargs)
-        if result.status != "SUCCESS":
-            error = (result.metadata or {}).get("error")
-            raise RuntimeError(f"Neo4j did not accept the graph: {error}")
+        self.versions.start(self.version, _relationship_keys(graph))
+        try:
+            result = await super().run(graph, *args, **kwargs)
+            if result.status != "SUCCESS":
+                error = (result.metadata or {}).get("error")
+                raise RuntimeError(f"Neo4j did not accept the graph: {error}")
+        except Exception:
+            with suppress(Exception):
+                self._remove(graph)
+            raise
         self._move_links()
+        self.versions.replace_older(self.version, self.write_facts)
         return result
+
+    def _remove(self, graph: Neo4jGraph) -> None:
+        # Some of the nodes can be there without a link, so no later ingest would find them.
+        # The ID contains a UUID. In older versions it is a normal property.
+        query = """
+        MATCH (n:__KGBuilder__) WHERE n.__tmp_internal_id IN $ids OR n.id IN $ids
+        DETACH DELETE n
+        """
+        ids = [node.id for node in graph.nodes]
+        self.driver.execute_query(query, ids=ids, database_=self.neo4j_database)
 
     def _move_links(self) -> None:
         query = f"""

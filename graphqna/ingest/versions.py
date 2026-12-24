@@ -1,6 +1,6 @@
 """Versions of a document in the database, and the lock for writing to it.
 
-Each ingest stores a document as a new version. When the model has answered, the new version
+Each ingest stores a document as a new version. When its graph is stored, the new version
 replaces the ones that started before it. If two ingests of the same file overlap, the one that
 started last wins, and the other one reports an error.
 """
@@ -8,9 +8,9 @@ started last wins, and the other one reports an error.
 import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
-from typing import Any, List
+from typing import Any, Callable, Iterator, List
 
 from graphqna.config.settings import Settings
 from graphqna.models.document import Document
@@ -27,6 +27,8 @@ RELATIONSHIPS = "__relationships"
 # Label of the chunks that neo4j-graphrag stores, until the links are moved
 CHUNK_COPY = "__ChunkCopy__"
 LOCK = "__IngestLock__"
+# The only node that stays. It has the number of the last version.
+COUNTER = "__IngestVersion__"
 
 # One thread, because the files of a batch share the connections and the event loop
 _waiting = ThreadPoolExecutor(max_workers=1)
@@ -34,6 +36,12 @@ _waiting = ThreadPoolExecutor(max_workers=1)
 
 def relationship_key(source: Any, type_: str, target: Any) -> str:
     return f"{source} -{type_}-> {target}"
+
+
+def _one_node(tx: Any, label: str) -> None:
+    # With the constraint, MERGE waits for the transaction that merges the same node
+    query = f"CREATE CONSTRAINT {label} IF NOT EXISTS FOR (n:{label}) REQUIRE n.id IS UNIQUE"
+    tx.run(query).consume()
 
 
 class WriteLock:
@@ -57,18 +65,20 @@ class WriteLock:
         self._held.close()
 
     def _wait(self) -> ExitStack:
-        # With the constraint, MERGE waits for the transaction that merges the same node
-        constraint = f"""
-        CREATE CONSTRAINT {LOCK} IF NOT EXISTS FOR (lock:{LOCK}) REQUIRE lock.id IS UNIQUE
-        """
         with ExitStack() as held:
             session = held.enter_context(self.db.session())
-            session.execute_write(lambda tx: tx.run(constraint).consume())
+            session.execute_write(_one_node, LOCK)
             transaction = session.begin_transaction()
             # The node is never stored
             held.callback(transaction.rollback)
             transaction.run(f"MERGE (:{LOCK} {{id: 1}})").consume()
             return held.pop_all()
+
+
+REMOVED = (
+    "The document was removed during the ingest, for example because a later ingest of the same"
+    " file has finished"
+)
 
 
 class DocumentVersions:
@@ -78,10 +88,28 @@ class DocumentVersions:
         self.db = db
         self.settings = settings
 
-    def new_version(self) -> str:
-        """Get an ID for an ingest that starts now. It is greater than the IDs before it."""
-        query = "RETURN toString(datetime().epochMillis) + '-' + randomUUID() AS version"
-        return self.db.execute_read(query)[0]["version"]
+    @contextmanager
+    def new_version(self) -> Iterator[str]:
+        """
+        Get the number of the next version, which is higher than all numbers before it.
+
+        The next ingest gets its number after this block. Read the file inside, so that the
+        highest number has the newest text.
+        """
+        # The clock is for a database that was cleared. The dummy property locks the node before
+        # the number is read. All numbers have 13 digits, so they can be compared as text.
+        query = f"""
+        MERGE (counter:{COUNTER} {{id: 1}})
+        SET counter.locked = true
+        WITH counter, properties(counter).last AS last, datetime().epochMillis AS now
+        SET counter.last = CASE WHEN last >= now THEN last + 1 ELSE now END
+        RETURN toString(counter.last) AS version
+        """
+        with self.db.session() as session:
+            session.execute_write(_one_node, COUNTER)
+            with session.begin_transaction() as transaction:
+                yield transaction.run(query).single()["version"]
+                transaction.commit()
 
     def is_stored(self, document: Document) -> bool:
         """
@@ -96,59 +124,84 @@ class DocumentVersions:
         params = {"source": document.metadata.source, "checksum": self._checksum(document)}
         return self.db.execute_read(query, params)[0]["stored"]
 
-    def replace_older(self, version: str, relationships: List[str]) -> None:
+    def start(self, version: str, relationships: List[str]) -> None:
+        """
+        Prepare a version for its graph.
+
+        Args:
+            version: Version of the document that was stored
+            relationships: Keys of the relationships that will be stored for it
+
+        Raises:
+            RuntimeError: If the version is gone, or a later ingest of the same file has finished
+        """
+        with self.db.session() as session:
+            if not session.execute_write(self._start, version, relationships):
+                raise RuntimeError(REMOVED)
+
+    def replace_older(self, version: str, write_facts: Callable[[Any], None]) -> None:
         """
         Remove the older versions with everything that only they mention.
 
         Args:
             version: Version of the document that was stored
-            relationships: Keys of the relationships that will be stored for it
+            write_facts: Writes the facts of the version. It gets the transaction, and runs again
+                after a deadlock. If it fails, the older versions stay.
         """
         with self.db.session() as session:
-            if not session.execute_write(self._replace_older, version, relationships):
-                raise RuntimeError(
-                    "The document was removed during the ingest, for example because a later"
-                    " ingest of the same file has finished"
-                )
+            session.execute_write(self._replace_older, version, write_facts)
 
     def finish(self, document: Document, version: str) -> None:
         """Mark a version as complete."""
         query = f"""
         MATCH (d:{self.settings.graph.document_label} {{version: $version}})
         SET d.checksum = $checksum
+        RETURN d.version AS version
         """
-        self.db.execute_write(query, {"version": version, "checksum": self._checksum(document)})
+        params = {"version": version, "checksum": self._checksum(document)}
+        if not self.db.execute_write(query, params):
+            raise RuntimeError(REMOVED)
 
-    def _replace_older(self, tx: Any, version: str, relationships: List[str]) -> bool:
+    def _start(self, tx: Any, version: str, relationships: List[str]) -> bool:
         label = self.settings.graph.document_label
         # A newer version counts when it is complete, because its ingest can still fail
         found = tx.run(
             f"""
             MATCH (new:{label} {{version: $version}})
             SET new.{RELATIONSHIPS} = $relationships
-            WITH new
-            OPTIONAL MATCH (other:{label} {{source: new.source}}) WHERE other <> new
-            WITH new, collect(other) AS others
-            WITH new, [d IN others WHERE d.version IS NULL OR d.version < new.version] AS older,
-                 any(d IN others WHERE d.version > new.version
-                     AND properties(d).checksum IS NOT NULL) AS too_late
-            WITH too_late, CASE WHEN too_late THEN [new] ELSE older END AS outdated
-            RETURN too_late, [d IN outdated | elementId(d)] AS ids,
-                   [d IN outdated WHERE d.version IS NOT NULL | d.version] AS versions
+            RETURN elementId(new) AS id, EXISTS {{
+                MATCH (d:{label} {{source: new.source}})
+                WHERE d.version > new.version AND properties(d).checksum IS NOT NULL
+            }} AS too_late
             """,
             version=version,
             relationships=relationships,
         ).single()
-        if found and found["ids"]:
-            self._delete(tx, version, found["ids"], found["versions"])
-        return found is not None and not found["too_late"]
+        if found and found["too_late"]:
+            self._delete(tx, [found["id"]], [version])
+        return bool(found) and not found["too_late"]
 
-    def _delete(self, tx: Any, version: str, ids: List[str], versions: List[str]) -> None:
+    def _replace_older(self, tx: Any, version: str, write_facts: Callable[[Any], None]) -> None:
+        label = self.settings.graph.document_label
+        older = tx.run(
+            f"""
+            MATCH (new:{label} {{version: $version}})
+            MATCH (old:{label} {{source: new.source}})
+            WHERE old.version IS NULL OR old.version < new.version
+            RETURN collect(elementId(old)) AS ids, collect(old.version) AS versions
+            """,
+            version=version,
+        ).single()
+        if older["ids"]:
+            self._delete(tx, older["ids"], older["versions"])
+        write_facts(tx)
+
+    def _delete(self, tx: Any, ids: List[str], versions: List[str]) -> None:
         graph = self.settings.graph
         part_of, from_chunk = graph.part_of_document_rel, graph.from_chunk_rel
         # Relationships between entities that both stay. A document without a list was stored
         # before there were lists. If it mentions both entities, it may be the source.
-        # The new version does not count, because it is about to write its own.
+        # The relationships of the new version are still separate ones.
         relationships = f"""
         MATCH (old:{graph.document_label}) WHERE elementId(old) IN $ids
         MATCH (old)<-[:{part_of}]-(chunk)<-[:{from_chunk}]-(a)-[r]->(b)-[:{from_chunk}]->(chunk)
@@ -156,7 +209,7 @@ class DocumentVersions:
              toStringOrNull(a.name) + ' -' + type(r) + '-> ' + toStringOrNull(b.name) AS key
         WHERE key IN old.{RELATIONSHIPS} AND NOT EXISTS {{
             MATCH (a)-[:{from_chunk}]->(c)-[:{part_of}]->(other)
-            WHERE NOT elementId(other) IN $ids AND coalesce(other.version, '') <> $version
+            WHERE NOT elementId(other) IN $ids
               AND (key IN other.{RELATIONSHIPS}
                    OR (other.{RELATIONSHIPS} IS NULL AND EXISTS {{ (b)-[:{from_chunk}]->(c) }}))
         }}
@@ -196,7 +249,7 @@ class DocumentVersions:
             facts.format(match="()-[x]->()", list=VERSIONS).replace("DETACH DELETE", "DELETE"),
             facts.format(match="(x)", list=VERSIONS),
         ):
-            tx.run(query, version=version, ids=ids, versions=versions).consume()
+            tx.run(query, ids=ids, versions=versions).consume()
 
     def _checksum(self, document: Document) -> str:
         chunking = self.settings.chunking

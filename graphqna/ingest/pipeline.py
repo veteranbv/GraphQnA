@@ -122,20 +122,18 @@ class IngestionPipeline:
                 "time_taken": time.time() - start_time,
             }
             
-        # Before the file is read, so that the ingest with the newest text wins
-        version = self.versions.new_version()
-        
         # Load document
         logger.info(f"Loading document from {file_path}")
-        try:
-            document = Document.from_file(file_path)
-        except Exception as e:
-            logger.error(f"Failed to load document: {str(e)}")
-            return {
-                "status": "error",
-                "message": f"Failed to load document: {str(e)}",
-                "time_taken": time.time() - start_time,
-            }
+        with self.versions.new_version() as version:
+            try:
+                document = Document.from_file(file_path)
+            except Exception as e:
+                logger.error(f"Failed to load document: {str(e)}")
+                return {
+                    "status": "error",
+                    "message": f"Failed to load document: {str(e)}",
+                    "time_taken": time.time() - start_time,
+                }
             
         # Clear database if requested, now that there is something to replace it
         if clear_database:
@@ -271,10 +269,9 @@ class IngestionPipeline:
                     self.detected_schema = self.kg_builder.detect_schema(sample_text)
                 
                 # Track stats
-                total_nodes = 0
-                total_relationships = 0
                 failed_chunks = 0
                 graphs = []
+                imported = []
                 
                 # Process each chunk with the schema
                 for i, chunk in enumerate(document.chunks):
@@ -297,6 +294,12 @@ class IngestionPipeline:
                         # Use the chunk ID as the source ID
                         graphs.append((kg, str(chunk.id)))
                     
+                def write_facts(tx):
+                    imported[:] = [
+                        self.kg_importer.import_knowledge_graph(kg, source_id, version, tx)
+                        for kg, source_id in graphs
+                    ]
+                
                 # APPROACH 2: Also use the legacy system as a backup
                 # Use the SimpleKGPipeline from neo4j-graphrag
                 logger.info("Also using legacy KG builder as a supplement...")
@@ -316,6 +319,7 @@ class IngestionPipeline:
                         versions=self.versions,
                         version=version,
                         lock=lock,
+                        write_facts=write_facts,
                     ),
                     perform_entity_resolution=True,
                     neo4j_database=self.settings.neo4j.database,
@@ -325,11 +329,8 @@ class IngestionPipeline:
                 # Run the legacy pipeline
                 await kg_builder.run_async(text=document.text)
                 
-                # Import the graphs of the first approach into the database
-                for kg, source_id in graphs:
-                    nodes, rels = self.kg_importer.import_knowledge_graph(kg, source_id, version)
-                    total_nodes += nodes
-                    total_relationships += rels
+                total_nodes = sum(nodes for nodes, _ in imported)
+                total_relationships = sum(rels for _, rels in imported)
                 
                 logger.info(f"Knowledge graph built successfully with {total_nodes} nodes and {total_relationships} relationships")
                 
@@ -360,6 +361,7 @@ class IngestionPipeline:
                         versions=self.versions,
                         version=version,
                         lock=lock,
+                        write_facts=lambda tx: None,
                     ),
                     perform_entity_resolution=True,
                     neo4j_database=self.settings.neo4j.database,
