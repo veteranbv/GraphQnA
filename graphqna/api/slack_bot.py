@@ -268,16 +268,15 @@ def handle_app_mention(event, say, client):
     response = query_graphqna(question)
 
     # Send the formatted response in a thread
-    try:
-        for message in format_slack_messages(response):
+    for message in format_slack_messages(response):
+        try:
             client.chat_postMessage(
                 channel=event["channel"], thread_ts=reply_ts, **message
             )
-    except Exception as e:
-        logger.error(f"Error sending app_mention response: {str(e)}")
-        # Fallback to simple say
-        for message in format_slack_messages(response):
-            say(**message)
+        except Exception as e:
+            logger.error(f"Error sending app_mention response: {str(e)}")
+            # Try this part once more, the parts before it have arrived
+            say(**message, thread_ts=reply_ts)
 
 
 @app.event("message")
@@ -423,25 +422,24 @@ def handle_channel_message(event, say, client):
         )
 
     # Send the response in a thread
-    try:
-        for message in format_slack_messages(response):
+    for message in format_slack_messages(response):
+        try:
             client.chat_postMessage(
                 channel=event["channel"], thread_ts=reply_ts, **message
             )
-        logger.info("Sent response in thread")
-    except Exception as e:
-        logger.error(f"Error sending response: {str(e)}")
+            logger.info("Sent response in thread")
+        except Exception as e:
+            logger.error(f"Error sending response: {str(e)}")
 
-        # Fallback - try to send a simpler message
-        try:
-            client.chat_postMessage(
-                channel=event["channel"],
-                thread_ts=reply_ts,
-                text=f"I found an answer: {response.get('answer', 'No answer available')}",
-            )
-        except Exception as e2:
-            logger.error(f"Failed to send even the fallback message: {str(e2)}")
-            pass
+            # Fallback - try to send this part as a simpler message
+            try:
+                client.chat_postMessage(
+                    channel=event["channel"],
+                    thread_ts=reply_ts,
+                    text=message["blocks"][0]["text"]["text"],
+                )
+            except Exception as e2:
+                logger.error(f"Failed to send even the fallback message: {str(e2)}")
 
 
 @app.action("feedback_helpful")

@@ -239,3 +239,38 @@ def test_the_thanks_for_feedback_go_to_the_right_place(bot, place):
     view = {"state": {"values": {"feedback_input": {"feedback_text": {"value": "Too long"}}}}}
     bot.handle_feedback_submission(lambda: None, body, view, None, client)
     assert client.posted[2]["channel"] == "U0ANN"
+
+
+@pytest.mark.parametrize("way", ["mention", "channel"])
+@pytest.mark.parametrize("broken", [0, 1, 2])
+def test_only_the_part_that_failed_is_sent_again(bot, monkeypatch, way, broken):
+    answer = " ".join(f"word{i}" for i in range(900))
+    monkeypatch.setattr(bot, "query_graphqna", lambda question: {"answer": answer})
+    client = StrictClient()
+    send, calls = client.chat_postMessage, []
+
+    def flaky(**message):
+        if message.get("blocks"):
+            calls.append(message)
+            if len(calls) == broken + 1:
+                raise ConnectionError("timeout")
+        send(**message)
+
+    client.chat_postMessage = flaky
+    say = lambda **message: send(channel="C1", **message)  # noqa: E731
+    if way == "mention":
+        bot.handle_app_mention(_event("<@U0BOT> what is a chunk?"), say, client)
+        client.posted.pop(0)  # Thinking about
+    else:
+        bot.handle_all_messages(_event("what is a chunk?"), say, client, BOT)
+    parts = [message["text"] or " ".join(_shown([message])) for message in client.posted]
+    assert " ".join(parts).split() == ["*Answer:*", *answer.split()]
+    assert len(parts) == 3
+    assert {message["thread_ts"] for message in client.posted} == {"1.0"}
+
+
+def test_a_channel_that_cannot_be_reached_is_only_logged(bot):
+    client = Client()
+    client.chat_postMessage = lambda **message: 1 / 0
+    bot.handle_all_messages(_event("what is a chunk?"), None, client, BOT)
+    assert bot.asked == ["what is a chunk?"]
