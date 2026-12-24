@@ -14,6 +14,6 @@ fi
 
 # Ingest documents from the raw directory
 echo "Ingesting documents from data/raw directory..."
-python -m graphqna ingest --directory data/raw --pattern "*.md" --move-processed
+python -m graphqna ingest --directory data/raw --pattern "*.md" --move-processed --skip-existing
 
 echo "Done!"

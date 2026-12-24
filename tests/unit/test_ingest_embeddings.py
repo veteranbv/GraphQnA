@@ -27,10 +27,11 @@ class FakeEmbeddings:
 
 class FakeDb:
     def __init__(self):
-        self.writes = 0
+        self.writes, self.calls = 0, []
 
     def execute_write(self, query, params):
         self.writes += 1
+        self.calls.append((" ".join(query.split()), params))
         return {"document_id": "d", "chunk_id": f"c{self.writes}"}
 
 
@@ -103,3 +104,15 @@ def test_a_chunk_without_its_embedding_is_reported(make_embedder):
     result = embedder.store_document_embeddings(document)
     assert result["status"] == "error"
     assert "Only 1 of 2 chunks" in result["message"]
+
+
+def test_the_version_is_stored_with_the_document(make_embedder):
+    embedder = make_embedder(4, 4)
+    document = asyncio.run(embedder.embed_document_async(_document()))
+    embedder.store_document_embeddings(document, "v3")
+    (create, params), *chunks = embedder.db.calls
+    assert create.startswith("CREATE (d:Document {") and "version: $version }" in create
+    assert params["version"] == "v3"
+    # A chunk without its document would be found by every search
+    start = "MATCH (d:Document) WHERE elementId(d) = $document_id CREATE"
+    assert len(chunks) == 2 and all(query.startswith(start) for query, _ in chunks)

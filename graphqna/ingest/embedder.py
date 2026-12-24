@@ -138,7 +138,9 @@ class ChunkEmbedder:
         embedding = self.embedder.embed_query(query)
         return require_dimensions(embedding, self.settings.vector.dimensions)
         
-    def store_document_embeddings(self, document: Document) -> Dict[str, Any]:
+    def store_document_embeddings(
+        self, document: Document, version: Optional[str] = None
+    ) -> Dict[str, Any]:
         """
         Store document chunks and their embeddings in Neo4j.
         
@@ -160,12 +162,14 @@ class ChunkEmbedder:
             source: $source,
             source_type: $source_type,
             created_at: datetime($created_at),
-            updated_at: datetime($updated_at)
+            updated_at: datetime($updated_at),
+            version: $version
         })
         RETURN elementId(d) as document_id
         """
         
         document_params = {
+            "version": version,
             "title": document.metadata.title or "Untitled",
             "source": document.metadata.source,
             "source_type": document.metadata.source_type,
@@ -196,14 +200,13 @@ class ChunkEmbedder:
         for chunk in document.chunks:
             # Create chunk query
             chunk_query = f"""
+            MATCH (d:{document_label}) WHERE elementId(d) = $document_id
             CREATE (c:{chunk_label} {{
                 text: $text,
                 index: $index,
                 start_char: $start_char,
                 end_char: $end_char
             }})
-            WITH c
-            MATCH (d:{document_label}) WHERE elementId(d) = $document_id
             CREATE (c)-[:{part_of_document_rel}]->(d)
             """
             
