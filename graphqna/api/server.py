@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from logging.handlers import TimedRotatingFileHandler
 from typing import Any, Dict
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Security
+from fastapi import Depends, FastAPI, HTTPException, Request, Security
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security.api_key import APIKeyHeader
@@ -342,37 +342,22 @@ async def query(
 @app.post(
     "/api/ingest", response_model=IngestResponse, dependencies=[Depends(verify_api_key)]
 )
-async def ingest_document(
-    request: IngestRequest,
-    background_tasks: BackgroundTasks,
-    settings: Settings = Depends(get_api_settings),
-    db: Neo4jDatabase = Depends(get_db),
-):
+async def ingest_document(request: IngestRequest):
     """
-    Ingest a document into the knowledge base.
+    Ingest a document into the knowledge base. Not available yet.
 
     Args:
         request: Ingest request with document source and parameters
 
-    Returns:
-        Status of the ingestion process
+    Raises:
+        HTTPException: Always, with status 501, because nothing is ingested
     """
-    try:
-        # This would be implemented in an actual ingestion module
-        # For now, return a placeholder
-        return IngestResponse(
-            success=True,
-            document_id="doc-123",
-            chunks=50,
-            entities=25,
-            relationships=30,
-            message="Document successfully processed",
-        )
-    except Exception as e:
-        logger.error(f"Error ingesting document: {str(e)}")
-        raise HTTPException(
-            status_code=500, detail=f"Error ingesting document: {str(e)}"
-        )
+    raise HTTPException(
+        status_code=501,
+        detail="Ingesting over the API is not available yet, and nothing was "
+        "stored. Run this on the server instead: "
+        "python -m graphqna ingest --file <path>",
+    )
 
 
 @app.exception_handler(ValidationError)
