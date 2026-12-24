@@ -10,6 +10,7 @@ from neo4j_graphrag.retrievers import Text2CypherRetriever
 from neo4j_graphrag.types import RetrieverResultItem
 
 from graphqna.config import Settings, get_settings
+from graphqna.cypher import CheckedDriver
 from graphqna.db import Neo4jDatabase
 from graphqna.messages import fill_response_messages
 from graphqna.models.entity import Entity, Relationship
@@ -63,6 +64,7 @@ class KnowledgeGraphRetriever(BaseRetriever):
             neo4j_schema=neo4j_schema,
             result_formatter=self._format_record,
         )
+        self.kg_retriever.driver = CheckedDriver(self.kg_retriever.driver)
         
         # Create the prompt template for kg retrieval
         self.prompt_template = RagTemplate(
