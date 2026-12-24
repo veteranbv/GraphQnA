@@ -163,6 +163,7 @@ class GraphRetriever(BaseRetriever):
             retrieval_query=retrieval_query,
             result_formatter=self._format_record,
             index_dimensions=index_dimensions,  # Pass dimensions to custom retriever
+            neo4j_database=self.settings.neo4j.database,
         )
         
         # Create the prompt template for GraphRAG retrieval

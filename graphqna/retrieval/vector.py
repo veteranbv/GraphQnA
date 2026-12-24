@@ -127,6 +127,7 @@ class VectorRetriever(BaseRetriever):
             return_properties=["text", "index"],
             result_formatter=self._format_record,
             index_dimensions=index_dimensions,  # Pass dimensions to custom retriever
+            neo4j_database=self.settings.neo4j.database,
         )
         
         # Create the prompt template for vector-based retrieval
