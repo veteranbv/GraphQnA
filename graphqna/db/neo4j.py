@@ -1,7 +1,6 @@
 """Neo4j database interface with connection management and error handling."""
 
 import logging
-import time
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Union, Generator, Callable, TypeVar, cast
 
@@ -17,6 +16,7 @@ from neo4j import (
     AsyncTransaction,
 )
 
+from graphqna.backup import write_backup
 from graphqna.config import Settings, get_settings
 
 # Type variables for generic functions
@@ -634,141 +634,19 @@ class Neo4jDatabase:
         try:
             logger.info(f"Creating database backup to {output_path}")
             
-            # Count total nodes and relationships first
-            total_nodes = self.count_nodes()
-            total_relationships = self.count_relationships()
-            
-            logger.info(f"Backing up {total_nodes} nodes and {total_relationships} relationships")
-            
-            # Get all node labels
             with self.session() as session:
-                node_labels_result = session.run("""
-                    CALL db.labels() YIELD label
-                    RETURN collect(label) AS labels
-                """).single()
-                
-                node_labels = node_labels_result["labels"] if node_labels_result else []
-                
-                # Get all relationship types
-                rel_types_result = session.run("""
-                    CALL db.relationshipTypes() YIELD relationshipType
-                    RETURN collect(relationshipType) AS types
-                """).single()
-                
-                rel_types = rel_types_result["types"] if rel_types_result else []
+                with session.begin_transaction() as tx:
+                    counts = write_backup(tx, output_path)
             
-            # Open file for writing
-            with open(output_path, "w") as f:
-                # Write header with metadata
-                f.write("// Neo4j Graph Backup\n")
-                f.write(f"// Date: {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
-                f.write(f"// Database: {self._settings.neo4j.database}\n")
-                f.write(f"// Total Nodes: {total_nodes}\n")
-                f.write(f"// Total Relationships: {total_relationships}\n\n")
-                
-                # Export nodes by label
-                nodes_exported = 0
-                for label in node_labels:
-                    # Get nodes for this label
-                    with self.session() as session:
-                        # Query for nodes with this label, 1000 at a time
-                        f.write(f"// Exporting nodes with label: {label}\n")
-                        
-                        # Use SKIP/LIMIT for batching
-                        batch_size = 1000
-                        skip = 0
-                        
-                        while True:
-                            result = session.run(f"""
-                                MATCH (n:{label})
-                                RETURN n
-                                SKIP {skip} LIMIT {batch_size}
-                            """).data()
-                            
-                            if not result:
-                                break
-                                
-                            # Write CREATE statements for each node
-                            for record in result:
-                                node = record["n"]
-                                # Get node properties as a dictionary
-                                props = dict(node)
-                                
-                                # Skip large properties (like embeddings) to keep backup manageable
-                                if "embedding" in props and isinstance(props["embedding"], list) and len(props["embedding"]) > 20:
-                                    f.write(f"// Skipping embedding property with {len(props['embedding'])} dimensions\n")
-                                    del props["embedding"]
-                                
-                                # Create Cypher statement for this node
-                                props_str = ", ".join([f"{k}: {repr(v)}" for k, v in props.items()])
-                                node_id = node.element_id  # Use element_id instead of id
-                                
-                                f.write(f"CREATE (n_{node_id}:{label} {{{props_str}}});\n")
-                                nodes_exported += 1
-                                
-                            skip += batch_size
-                            
-                            # Log progress
-                            if skip % 5000 == 0:
-                                logger.info(f"Exported {nodes_exported} nodes so far...")
-                    
-                    f.write("\n")
-                
-                # Export relationship types
-                rels_exported = 0
-                for rel_type in rel_types:
-                    # Get relationships for this type
-                    with self.session() as session:
-                        # Query for relationships with this type, 1000 at a time
-                        f.write(f"// Exporting relationships with type: {rel_type}\n")
-                        
-                        # Use SKIP/LIMIT for batching
-                        batch_size = 1000
-                        skip = 0
-                        
-                        while True:
-                            result = session.run(f"""
-                                MATCH (s)-[r:{rel_type}]->(t)
-                                RETURN elementId(s) as source_id, elementId(t) as target_id, r
-                                SKIP {skip} LIMIT {batch_size}
-                            """).data()
-                            
-                            if not result:
-                                break
-                                
-                            # Write CREATE statements for each relationship
-                            for record in result:
-                                rel = record["r"]
-                                source_id = record["source_id"]
-                                target_id = record["target_id"]
-                                
-                                # Get relationship properties as a dictionary
-                                props = dict(rel)
-                                
-                                # Skip large properties to keep backup manageable
-                                if "embedding" in props and isinstance(props["embedding"], list) and len(props["embedding"]) > 20:
-                                    f.write(f"// Skipping embedding property with {len(props['embedding'])} dimensions\n")
-                                    del props["embedding"]
-                                
-                                # Create Cypher statement for this relationship
-                                props_str = ", ".join([f"{k}: {repr(v)}" for k, v in props.items()])
-                                
-                                f.write(f"MATCH (s) WHERE elementId(s) = {source_id}\n")
-                                f.write(f"MATCH (t) WHERE elementId(t) = {target_id}\n")
-                                f.write(f"CREATE (s)-[:{rel_type} {{{props_str}}}]->(t);\n\n")
-                                rels_exported += 1
-                                
-                            skip += batch_size
-                            
-                            # Log progress
-                            if skip % 5000 == 0:
-                                logger.info(f"Exported {rels_exported} relationships so far...")
-                    
-                    f.write("\n")
-                
-                # Write summary
-                f.write(f"// Backup complete: {nodes_exported} nodes and {rels_exported} relationships exported\n")
-            
+            logger.info(
+                f"Exported {counts['nodes']} nodes and "
+                f"{counts['relationships']} relationships"
+            )
+            if counts["embeddings_left_out"]:
+                logger.warning(
+                    f"Left out {counts['embeddings_left_out']} embeddings. The vector, "
+                    "graphrag and hybrid methods cannot search a restored database."
+                )
             logger.info(f"✅ Backup completed successfully to {output_path}")
             return True
             
