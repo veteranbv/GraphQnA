@@ -42,7 +42,11 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--rebuild", "-r", action="store_true",
-        help="Rebuild the knowledge base before running tests (may take several minutes)"
+        help="Clear the database and ingest all .md files in data/raw before running tests (may take several minutes)"
+    )
+    parser.add_argument(
+        "--force", action="store_true",
+        help="Do not ask before --rebuild clears the database"
     )
     parser.add_argument(
         "--verbose", "-v", action="store_true",
@@ -79,7 +83,7 @@ def execute(args: argparse.Namespace) -> int:
         
     # Rebuild knowledge base if requested
     if args.rebuild:
-        if not rebuild_knowledge_base():
+        if not rebuild_knowledge_base(force=args.force):
             print("Error: Failed to rebuild knowledge base")
             return 1
             
@@ -319,68 +323,34 @@ def parse_markdown_test_questions(content: str) -> List[Dict[str, Any]]:
     return questions
 
 
-def rebuild_knowledge_base() -> bool:
+def rebuild_knowledge_base(force: bool = False) -> bool:
     """
-    Rebuild the knowledge base from scratch.
+    Clear the database and ingest all Markdown files of data/raw.
     
+    Args:
+        force: Whether to do it without asking
+        
     Returns:
         True if successful, False otherwise
     """
-    from graphqna.cli.commands.db import execute as db_execute
-    from graphqna.cli.commands.ingest import execute as ingest_execute
+    from graphqna.cli.commands import ingest
     
-    # Create argument objects
-    db_args = argparse.Namespace(
-        clear=True,
-        stats=False,
-        reset_vector_index=False,
-        check_connection=False,
-        check_index=False,
-        backup=None,
-        force=True,
-        dimensions=None,
-    )
+    raw_dir = get_settings().data_dir / "raw"
     
-    # Clear database
-    print("Clearing database...")
-    result = db_execute(db_args)
-    if result != 0:
-        print("Error: Failed to clear database")
-        return False
+    if not force:
+        print(f"⚠️ This will delete ALL data in the database and ingest the .md files in {raw_dir}.")
+        try:
+            confirm = input("Are you sure? (y/N): ")
+        except EOFError:  # nobody is there to answer
+            confirm = ""
+        if confirm.lower() != "y":
+            print("Operation cancelled. Use --force to rebuild without this question.")
+            return False
     
-    # Create ingest args
-    settings = get_settings()
-    raw_dir = settings.data_dir / "raw"
-    
-    # Find document files
-    doc_files = list(raw_dir.glob("*.md"))
-    if not doc_files:
-        print(f"Error: No document files found in {raw_dir}")
-        return False
-        
-    # Use the first document file
-    doc_file = doc_files[0]
-    
-    ingest_args = argparse.Namespace(
-        file=str(doc_file),
-        directory=None,
-        pattern="*.md",
-        clear=False,  # Already cleared
-        append=False,
-        simple=False,
-        move_processed=False,
-        skip_existing=False,
-        batch_size=5,
-    )
-    
-    # Ingest document
-    print(f"Ingesting document: {doc_file}")
-    result = ingest_execute(ingest_args)
-    if result != 0:
-        print("Error: Failed to ingest document")
-        return False
-        
-    return True
+    # The ingest command looks at the files before it clears the database
+    parser = argparse.ArgumentParser()
+    ingest.configure_parser(parser)
+    return ingest.execute(parser.parse_args(["--directory", str(raw_dir), "--clear"])) == 0
 
 
 def run_tests(

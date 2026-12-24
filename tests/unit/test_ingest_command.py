@@ -86,3 +86,47 @@ def test_a_file_that_fails_is_counted_and_not_copied(ingest, monkeypatch, tmp_pa
     assert "Successfully processed: 4\nErrors: 1\n" in capsys.readouterr().out
     copied = {f.name for f in (tmp_path / "processed").glob("*")}
     assert copied == {"0.md", "1.md", "2.md", "4.md"}
+
+
+@pytest.fixture
+def cleared(monkeypatch):
+    """The names of the files that were ingested before each clear."""
+    calls = []
+    new = FakePipeline.__init__
+
+    def init(self):
+        new(self)
+        self.db.clear_database = lambda: calls.append([name for name, _, _ in self.seen])
+
+    monkeypatch.setattr(FakePipeline, "__init__", init)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "name, content, reason",
+    [("9.pdf", b"%PDF", "PDF"), ("9.md", b"\xff", "read"), ("9.md", b" ", "empty")],
+)
+def test_clear_keeps_the_database_when_a_file_cannot_be_read(
+    ingest, cleared, tmp_path, capsys, name, content, reason
+):
+    (tmp_path / "raw" / name).write_bytes(content)
+    (tmp_path / "raw" / "8.docx").write_bytes(b"PK")
+    assert ingest("--clear", "--pattern", "*") == 1
+    assert cleared == []
+    output = capsys.readouterr().out
+    assert f"❌ {name}: " in output and reason in output
+    assert "2 of 7 files cannot be read. The database was not cleared." in output
+    assert ingest("--pattern", "*") == 0, "only --clear needs all files"
+
+
+def test_clear_runs_once_before_the_first_file(ingest, cleared):
+    assert ingest("--clear") == 0
+    assert cleared == [[]]
+    assert len(FakePipeline.last.seen) == 5
+
+
+def test_a_cleared_database_gets_the_processed_files_again(ingest, cleared):
+    assert ingest("--move-processed") == 0
+    FakePipeline.last = None
+    assert ingest("--clear", "--skip-existing") == 0
+    assert len(FakePipeline.last.seen) == 5

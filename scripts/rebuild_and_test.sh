@@ -20,19 +20,14 @@ mkdir -p logs
 mkdir -p output
 mkdir -p data/processed
 
-# Step 1: Clear the database
+# Step 1: Clear the database and ingest documents
 echo ""
-echo "Step 1: Clearing database..."
-python -m graphqna db --clear --force
+echo "Step 1: Rebuilding the knowledge base..."
+python -m graphqna ingest --directory data/raw --pattern "*.md" --clear --move-processed
 
-# Step 2: Ingest documents
+# Step 2: Run full test suite
 echo ""
-echo "Step 2: Ingesting documents..."
-python -m graphqna ingest --directory data/raw --pattern "*.md" --move-processed
-
-# Step 3: Run full test suite
-echo ""
-echo "Step 3: Running full test suite..."
+echo "Step 2: Running full test suite..."
 python -m graphqna test --suite full --method all
 
 echo ""
