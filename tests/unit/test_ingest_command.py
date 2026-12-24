@@ -24,7 +24,7 @@ class FakePipeline:
         FakePipeline.last = self
         self.db = SimpleNamespace(get_database_stats=lambda: {})
         self.vector_index = SimpleNamespace(get_index_stats=lambda: {})
-        self.embedder = SimpleNamespace(is_stored=lambda document: _version(document) in self.stored)
+        self.versions = SimpleNamespace(is_stored=lambda document: _version(document) in self.stored)
 
     async def ingest_document(self, file_path, clear_database, advanced_kg):
         copied = {f.name for f in self.processed_dir.glob("*")}
@@ -190,7 +190,7 @@ def test_skip_existing_without_a_database_is_an_error(ingest, monkeypatch, capsy
             raise ConnectionError("no connection")
 
         new(self)
-        self.embedder.is_stored = is_stored
+        self.versions.is_stored = is_stored
 
     monkeypatch.setattr(FakePipeline, "__init__", init)
     assert ingest("--skip-existing") == 1

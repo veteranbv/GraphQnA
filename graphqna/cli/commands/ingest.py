@@ -192,7 +192,7 @@ def is_stored(pipeline: IngestionPipeline, file_path: Path) -> bool:
         document = Document.from_file(file_path)
     except Exception:
         return False  # The ingestion says what is wrong with it
-    return pipeline.embedder.is_stored(document)
+    return pipeline.versions.is_stored(document)
 
 
 async def process_batches(

@@ -3,7 +3,6 @@
 import asyncio
 import logging
 import time
-from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -22,6 +21,7 @@ from graphqna.ingest.kg_writer import (
     StoredChunks,
     lexical_graph_config,
 )
+from graphqna.ingest.versions import DocumentVersions, WriteLock
 from graphqna.models.document import Document
 
 logger = logging.getLogger(__name__)
@@ -74,6 +74,7 @@ class IngestionPipeline:
         # Initialize KG builder and importer
         self.kg_builder = kg_builder or KnowledgeGraphBuilder(settings=self.settings)
         self.kg_importer = kg_importer or KnowledgeGraphImporter(db=self.db, settings=self.settings)
+        self.versions = DocumentVersions(db=self.db, settings=self.settings)
         
         # Initialize the LLM for knowledge graph building (legacy system)
         self.llm = OpenAILLM(
@@ -121,6 +122,9 @@ class IngestionPipeline:
                 "time_taken": time.time() - start_time,
             }
             
+        # Before the file is read, so that the ingest with the newest text wins
+        version = self.versions.new_version()
+        
         # Load document
         logger.info(f"Loading document from {file_path}")
         try:
@@ -148,7 +152,11 @@ class IngestionPipeline:
                 }
                 
         # Process document through the pipeline
-        result = await self._process_document(document, advanced_kg)
+        lock = WriteLock(self.db)
+        try:
+            result = await self._process_document(document, version, lock, advanced_kg)
+        finally:
+            lock.release()
         
         # Add timing information
         result["time_taken"] = time.time() - start_time
@@ -158,6 +166,8 @@ class IngestionPipeline:
     async def _process_document(
         self, 
         document: Document,
+        version: str,
+        lock: WriteLock,
         advanced_kg: bool = True,
     ) -> Dict[str, Any]:
         """
@@ -165,6 +175,8 @@ class IngestionPipeline:
         
         Args:
             document: Document to process
+            version: Version of the document
+            lock: Lock for writing. The caller releases it.
             advanced_kg: Whether to use advanced knowledge graph features
             
         Returns:
@@ -184,7 +196,9 @@ class IngestionPipeline:
         
         # Step 3: Store document and chunks
         logger.info("Storing document and chunks...")
-        storage_result = self.embedder.store_document_embeddings(document)
+        await lock.acquire()
+        storage_result = self.embedder.store_document_embeddings(document, version)
+        lock.release()
         
         if storage_result.get("status") != "success":
             logger.error("Failed to store document embeddings")
@@ -196,8 +210,7 @@ class IngestionPipeline:
             
         # Step 4: Build knowledge graph with entities and relationships
         logger.info("Building knowledge graph...")
-        document_id = storage_result["document_id"]
-        kg_result = await self._build_knowledge_graph(document, document_id, advanced_kg)
+        kg_result = await self._build_knowledge_graph(document, version, lock, advanced_kg)
         
         if kg_result.get("status") != "success":
             logger.error("Failed to build knowledge graph")
@@ -209,7 +222,7 @@ class IngestionPipeline:
             }
             
         # Step 5: Mark the document as complete
-        self.embedder.finish_document(document, document_id)
+        self.versions.finish(document, version)
         
         # Step 6: Get database statistics
         stats = self.db.get_database_stats()
@@ -223,17 +236,11 @@ class IngestionPipeline:
             "vector_index": vector_stats,
         }
         
-    def _remove_older_versions(self, document: Document, document_id: str) -> None:
-        """Remove what is stored from older versions of a document."""
-        older_versions = self.embedder.older_versions(document, document_id)
-        if older_versions:
-            self.kg_importer.forget_documents(older_versions)
-            self.embedder.delete_documents(older_versions)
-            
     async def _build_knowledge_graph(
         self, 
         document: Document,
-        document_id: str,
+        version: str,
+        lock: WriteLock,
         advanced_kg: bool = True,
     ) -> Dict[str, Any]:
         """
@@ -241,16 +248,13 @@ class IngestionPipeline:
         
         Args:
             document: Document to process
-            document_id: Element ID of its node
+            version: Version that was stored
+            lock: Lock that is acquired after the last call of the model
             advanced_kg: Whether to use advanced knowledge graph features
             
         Returns:
             Dict with statistics about the knowledge graph
         """
-        # Older versions go after the last call of the model, because a failed call must not cost
-        # the old graph. They go before the new entities come, because neo4j-graphrag merges
-        # entities with the same name and keeps the properties of the older one.
-        before_write = partial(self._remove_older_versions, document, document_id)
         try:
             logger.info("Building knowledge graph using automatic extraction...")
             total_chunks = len(document.chunks)
@@ -300,7 +304,7 @@ class IngestionPipeline:
                     llm=self.llm,
                     driver=self.db.get_driver(),
                     embedder=NoEmbeddings(),
-                    text_splitter=StoredChunks(document.chunks),
+                    text_splitter=StoredChunks(document.chunks, version),
                     from_pdf=document.metadata.mime_type == "application/pdf",
                     entities=self.settings.entity_definitions,
                     relations=self.settings.relation_definitions,
@@ -309,8 +313,9 @@ class IngestionPipeline:
                         driver=self.db.get_driver(),
                         neo4j_database=self.settings.neo4j.database,
                         graph=self.settings.graph,
-                        chunks=document.chunks,
-                        before_write=before_write,
+                        versions=self.versions,
+                        version=version,
+                        lock=lock,
                     ),
                     perform_entity_resolution=True,
                     neo4j_database=self.settings.neo4j.database,
@@ -322,7 +327,7 @@ class IngestionPipeline:
                 
                 # Import the graphs of the first approach into the database
                 for kg, source_id in graphs:
-                    nodes, rels = self.kg_importer.import_knowledge_graph(kg, source_id, document_id)
+                    nodes, rels = self.kg_importer.import_knowledge_graph(kg, source_id, version)
                     total_nodes += nodes
                     total_relationships += rels
                 
@@ -343,7 +348,7 @@ class IngestionPipeline:
                     llm=self.llm,
                     driver=self.db.get_driver(),
                     embedder=NoEmbeddings(),
-                    text_splitter=StoredChunks(document.chunks),
+                    text_splitter=StoredChunks(document.chunks, version),
                     from_pdf=document.metadata.mime_type == "application/pdf",
                     entities=None,
                     relations=None,
@@ -352,8 +357,9 @@ class IngestionPipeline:
                         driver=self.db.get_driver(),
                         neo4j_database=self.settings.neo4j.database,
                         graph=self.settings.graph,
-                        chunks=document.chunks,
-                        before_write=before_write,
+                        versions=self.versions,
+                        version=version,
+                        lock=lock,
                     ),
                     perform_entity_resolution=True,
                     neo4j_database=self.settings.neo4j.database,

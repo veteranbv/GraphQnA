@@ -1,9 +1,7 @@
 """Document embedding utilities for generating vector representations."""
 
 import asyncio
-import json
 import logging
-from hashlib import sha256
 from typing import Any, Dict, List, Optional, Union
 
 from neo4j_graphrag.embeddings import OpenAIEmbeddings
@@ -140,7 +138,9 @@ class ChunkEmbedder:
         embedding = self.embedder.embed_query(query)
         return require_dimensions(embedding, self.settings.vector.dimensions)
         
-    def store_document_embeddings(self, document: Document) -> Dict[str, Any]:
+    def store_document_embeddings(
+        self, document: Document, version: Optional[str] = None
+    ) -> Dict[str, Any]:
         """
         Store document chunks and their embeddings in Neo4j.
         
@@ -162,12 +162,14 @@ class ChunkEmbedder:
             source: $source,
             source_type: $source_type,
             created_at: datetime($created_at),
-            updated_at: datetime($updated_at)
+            updated_at: datetime($updated_at),
+            version: $version
         })
         RETURN elementId(d) as document_id
         """
         
         document_params = {
+            "version": version,
             "title": document.metadata.title or "Untitled",
             "source": document.metadata.source,
             "source_type": document.metadata.source_type,
@@ -198,14 +200,13 @@ class ChunkEmbedder:
         for chunk in document.chunks:
             # Create chunk query
             chunk_query = f"""
+            MATCH (d:{document_label}) WHERE elementId(d) = $document_id
             CREATE (c:{chunk_label} {{
                 text: $text,
                 index: $index,
                 start_char: $start_char,
                 end_char: $end_char
             }})
-            WITH c
-            MATCH (d:{document_label}) WHERE elementId(d) = $document_id
             CREATE (c)-[:{part_of_document_rel}]->(d)
             """
             
@@ -271,85 +272,3 @@ class ChunkEmbedder:
             "chunks_created": chunks_created,
             "chunks_with_embeddings": chunks_with_embeddings,
         }
-
-    def older_versions(self, document: Document, document_id: str) -> List[str]:
-        """
-        Find what is stored for the same source.
-
-        Args:
-            document: Document that was stored
-            document_id: Element ID of its node
-
-        Returns:
-            Element IDs of the other document nodes
-        """
-        query = f"""
-        MATCH (old:{self.settings.graph.document_label} {{source: $source}})
-        WHERE elementId(old) <> $document_id
-        RETURN collect(elementId(old)) AS ids
-        """
-        params = {"source": document.metadata.source, "document_id": document_id}
-        return self.db.execute_read(query, params)[0]["ids"]
-
-    def delete_documents(self, document_ids: List[str]) -> None:
-        """
-        Delete documents with their chunks, and the entities that no other chunk mentions.
-
-        Args:
-            document_ids: Element IDs of the document nodes
-        """
-        graph = self.settings.graph
-        query = f"""
-        MATCH (old:{graph.document_label}) WHERE elementId(old) IN $document_ids
-        OPTIONAL MATCH (chunk)-[:{graph.part_of_document_rel}]->(old)
-        OPTIONAL MATCH (entity)-[:{graph.from_chunk_rel}]->(chunk)
-        WITH collect(DISTINCT old) + collect(DISTINCT chunk) AS outdated,
-             collect(DISTINCT entity) AS entities
-        FOREACH (node IN outdated | DETACH DELETE node)
-        WITH entities
-        UNWIND entities AS entity
-        WITH entity WHERE NOT EXISTS {{ (entity)-[:{graph.from_chunk_rel}]->() }}
-        DETACH DELETE entity
-        """
-        self.db.execute_write(query, {"document_ids": document_ids})
-
-    def finish_document(self, document: Document, document_id: str) -> None:
-        """
-        Mark a document as complete.
-
-        Args:
-            document: Document that was stored with its graph
-            document_id: Element ID of its node
-        """
-        query = "MATCH (d) WHERE elementId(d) = $document_id SET d.checksum = $checksum"
-        params = {"document_id": document_id, "checksum": self._checksum(document)}
-        self.db.execute_write(query, params)
-
-    def is_stored(self, document: Document) -> bool:
-        """
-        Check whether this version of a document, and no other one, is in the database.
-
-        Other settings for the embeddings or the chunks make it another version.
-
-        Args:
-            document: Document to look for
-
-        Returns:
-            True if there is nothing to do for it
-        """
-        query = f"""
-        MATCH (d:{self.settings.graph.document_label} {{source: $source}})
-        RETURN count(d) = 1 AND collect(properties(d).checksum) = [$checksum] AS stored
-        """
-        params = {"source": document.metadata.source, "checksum": self._checksum(document)}
-        return self.db.execute_read(query, params)[0]["stored"]
-
-    def _checksum(self, document: Document) -> str:
-        chunking = self.settings.chunking
-        version = [
-            self.settings.llm.embedding_model,
-            chunking.chunk_size,
-            chunking.chunk_overlap,
-            document.text,
-        ]
-        return sha256(json.dumps(version).encode()).hexdigest()

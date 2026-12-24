@@ -8,20 +8,14 @@ from neo4j import Result
 from graphqna.config import Settings, get_settings
 from graphqna.db import Neo4jDatabase
 from graphqna.ingest.kg_builder import KnowledgeGraph, Node, Relationship, Property
+from graphqna.ingest.versions import UNKNOWN, VERSIONS
 from graphqna.labels import neo4j_label, neo4j_rel_type
 
 logger = logging.getLogger(__name__)
 
-# The documents that a node or relationship comes from. The kg method leaves properties
-# with two underscores out of its schema.
-DOCUMENTS = "__documents"
-UNKNOWN = "unknown"
-
-
-def _add_document(variable: str) -> str:
-    # What is there without a list has an unknown origin, and forget_documents must not delete it
-    known = f"coalesce({variable}.{DOCUMENTS}, ['{UNKNOWN}'])"
-    return f"SET {variable}.{DOCUMENTS} = [id IN {known} WHERE id <> $document_id] + $document_id"
+def _add_version(variable: str) -> str:
+    known = f"coalesce({variable}.{VERSIONS}, ['{UNKNOWN}'])"
+    return f"SET {variable}.{VERSIONS} = [v IN {known} WHERE v <> $version] + $version"
 
 
 class KnowledgeGraphImporter:
@@ -51,7 +45,7 @@ class KnowledgeGraphImporter:
         self,
         kg: KnowledgeGraph,
         source_id: Optional[str] = None,
-        document_id: Optional[str] = None,
+        version: Optional[str] = None,
     ) -> Tuple[int, int]:
         """
         Import a knowledge graph into Neo4j.
@@ -59,7 +53,7 @@ class KnowledgeGraphImporter:
         Args:
             kg: The knowledge graph to import
             source_id: Optional source identifier (e.g., document ID)
-            document_id: Element ID of the document node, for forget_documents
+            version: Version of the document (optional)
             
         Returns:
             Tuple of (nodes_imported, relationships_imported)
@@ -70,12 +64,12 @@ class KnowledgeGraphImporter:
         try:
             # Import nodes first
             for node in kg.nodes:
-                if self._import_node(node, source_id, document_id):
+                if self._import_node(node, source_id, version):
                     nodes_imported += 1
                 
             # Then import relationships
             for rel in kg.relationships:
-                if self._import_relationship(rel, source_id, document_id):
+                if self._import_relationship(rel, source_id, version):
                     rels_imported += 1
                     
             logger.info(f"Imported {nodes_imported} nodes and {rels_imported} relationships")
@@ -84,24 +78,8 @@ class KnowledgeGraphImporter:
             logger.error(f"Error importing knowledge graph: {str(e)}")
             return (nodes_imported, rels_imported)
     
-    def forget_documents(self, document_ids: List[str]) -> None:
-        """
-        Delete the nodes and relationships that come only from these documents.
-        
-        Args:
-            document_ids: Element IDs of the document nodes
-        """
-        for match, delete in (("()-[x]->()", "DELETE"), ("(x)", "DETACH DELETE")):
-            query = f"""
-            MATCH {match} WHERE any(id IN x.{DOCUMENTS} WHERE id IN $document_ids)
-            SET x.{DOCUMENTS} = [id IN x.{DOCUMENTS} WHERE NOT id IN $document_ids]
-            WITH x WHERE size(x.{DOCUMENTS}) = 0
-            {delete} x
-            """
-            self.db.execute_write(query, {"document_ids": document_ids})
-
     def _import_node(
-        self, node: Node, source_id: Optional[str] = None, document_id: Optional[str] = None
+        self, node: Node, source_id: Optional[str] = None, version: Optional[str] = None
     ) -> bool:
         """
         Import a node into Neo4j.
@@ -119,9 +97,9 @@ class KnowledgeGraphImporter:
             node_type = neo4j_label(node.type)
             query = f"""
             MERGE (n:{node_type} {{id: $id}})
-            ON CREATE SET n += $properties, n.{DOCUMENTS} = []
+            ON CREATE SET n += $properties, n.{VERSIONS} = []
             ON MATCH SET n += $properties
-            {_add_document("n")}
+            {_add_version("n")}
             RETURN n
             """
             with self.db.session() as session:
@@ -129,7 +107,7 @@ class KnowledgeGraphImporter:
                     query,
                     id=node.id,
                     properties=properties,
-                    document_id=document_id or UNKNOWN,
+                    version=version or UNKNOWN,
                 )
                 # Check if node was created
                 summary = result.consume()
@@ -139,7 +117,7 @@ class KnowledgeGraphImporter:
             return False
 
     def _import_relationship(
-        self, rel: Relationship, source_id: Optional[str] = None, document_id: Optional[str] = None
+        self, rel: Relationship, source_id: Optional[str] = None, version: Optional[str] = None
     ) -> bool:
         """
         Import a relationship into Neo4j.
@@ -160,15 +138,15 @@ class KnowledgeGraphImporter:
             # The model can link a node that is missing in its list of nodes
             query = f"""
             MERGE (source:{source_type} {{id: $source_id}})
-            ON CREATE SET source += $source_properties, source.{DOCUMENTS} = []
+            ON CREATE SET source += $source_properties, source.{VERSIONS} = []
             MERGE (target:{target_type} {{id: $target_id}})
-            ON CREATE SET target += $target_properties, target.{DOCUMENTS} = []
+            ON CREATE SET target += $target_properties, target.{VERSIONS} = []
             MERGE (source)-[r:{rel_type}]->(target)
-            ON CREATE SET r += $properties, r.{DOCUMENTS} = []
+            ON CREATE SET r += $properties, r.{VERSIONS} = []
             ON MATCH SET r += $properties
-            {_add_document("source")}
-            {_add_document("target")}
-            {_add_document("r")}
+            {_add_version("source")}
+            {_add_version("target")}
+            {_add_version("r")}
             RETURN r
             """
             with self.db.session() as session:
@@ -179,7 +157,7 @@ class KnowledgeGraphImporter:
                     source_properties=self._node_properties_to_dict(rel.source, source_id),
                     target_properties=self._node_properties_to_dict(rel.target, source_id),
                     properties=properties,
-                    document_id=document_id or UNKNOWN,
+                    version=version or UNKNOWN,
                 )
                 # Check if relationship was created
                 summary = result.consume()
@@ -212,7 +190,7 @@ class KnowledgeGraphImporter:
                     properties["name"] = prop.value
         
         # Last, because the model can also return properties with these names
-        properties.pop(DOCUMENTS, None)
+        properties.pop(VERSIONS, None)
         properties["id"] = node.id
         if source_id:
             properties["sourceId"] = source_id
@@ -239,7 +217,7 @@ class KnowledgeGraphImporter:
                 properties[key] = prop.value
         
         # Last, because the model can also return properties with these names
-        properties.pop(DOCUMENTS, None)
+        properties.pop(VERSIONS, None)
         if source_id:
             properties["sourceId"] = source_id
                     
