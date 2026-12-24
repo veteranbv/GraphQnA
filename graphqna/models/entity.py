@@ -10,7 +10,7 @@ class Entity(BaseModel):
 
     labels: List[str] = Field(..., description="Node labels")
     properties: Dict[str, Any] = Field(..., description="Node properties")
-    node_id: Optional[int] = Field(None, description="Neo4j node ID")
+    node_id: Optional[Union[int, str]] = Field(None, description="Neo4j node ID")
     
     @property
     def primary_label(self) -> str:
@@ -99,7 +99,9 @@ class Relationship(BaseModel):
     properties: Dict[str, Any] = Field(default={}, description="Relationship properties")
     source: Entity = Field(..., description="Source entity")
     target: Entity = Field(..., description="Target entity")
-    relationship_id: Optional[int] = Field(None, description="Neo4j relationship ID")
+    relationship_id: Optional[Union[int, str]] = Field(
+        None, description="Neo4j relationship ID"
+    )
     
     @validator("type")
     def validate_type(cls, v):
