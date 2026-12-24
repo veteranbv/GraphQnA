@@ -4,7 +4,6 @@ import logging
 import time
 from typing import Any, Dict, List, Optional, Union, Tuple
 
-from langchain.prompts import PromptTemplate
 from langchain_openai import ChatOpenAI
 
 from graphqna.config import Settings, get_settings
