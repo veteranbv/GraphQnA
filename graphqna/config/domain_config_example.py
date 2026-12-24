@@ -188,7 +188,7 @@ PROMPTS = {
         IMPORTANT: Generate a Cypher query that would find the answer to the user's question.
         ONLY output the Cypher query without any explanation.
         Focus on querying specific entity types rather than text chunks when possible.
-        Always start your query with a valid Cypher keyword like MATCH, RETURN, CALL, or CREATE.
+        Always start your query with a valid Cypher keyword like MATCH, RETURN or CALL.
         If you don't know how to convert the question to a Cypher query, respond with "UNKNOWN".
 
         Question: {query}

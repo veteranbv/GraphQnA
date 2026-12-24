@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Union, Tuple
 from langchain_openai import ChatOpenAI
 
 from graphqna.config import Settings, get_settings
+from graphqna.cypher import READ_ACCESS, run_read_only
 from graphqna.db import Neo4jDatabase
 from graphqna.models.response import QueryResponse, KnowledgeGraphQueryResult
 from graphqna.models.entity import Entity, Relationship
@@ -166,7 +167,7 @@ class EnhancedKGRetriever(BaseRetriever):
                 
                 IMPORTANT: Generate a Cypher query that would find the answer to the user's question.
                 ONLY output the Cypher query without any explanation.
-                Always start your query with a valid Cypher keyword like MATCH, RETURN, CALL, or CREATE.
+                Always start your query with a valid Cypher keyword like MATCH, RETURN or CALL.
                 If you don't know how to convert the question to a Cypher query, respond with "UNKNOWN".
                 
                 Question: {query}
@@ -219,7 +220,7 @@ class EnhancedKGRetriever(BaseRetriever):
             cypher = cypher[1:].strip()
         
         # Check if the query starts with a valid Cypher clause
-        valid_starts = ["MATCH", "RETURN", "WITH", "CALL", "CREATE", "MERGE", "OPTIONAL"]
+        valid_starts = ["MATCH", "RETURN", "WITH", "CALL", "OPTIONAL"]
         if not any(cypher.upper().startswith(start) for start in valid_starts):
             logger.warning(f"Invalid Cypher query: {cypher}")
             return "UNKNOWN"
@@ -308,9 +309,8 @@ class EnhancedKGRetriever(BaseRetriever):
             List of query results as dictionaries
         """
         try:
-            with self.db.session() as session:
-                result = session.run(cypher)
-                return result.data()
+            with self.db.session(access_mode=READ_ACCESS) as session:
+                return run_read_only(session, cypher)
         except Exception as e:
             logger.error(f"Error executing Cypher query: {str(e)}")
             raise
