@@ -11,6 +11,7 @@ from neo4j_graphrag.retrievers import VectorRetriever as GraphRAGVectorRetriever
 from graphqna.config import Settings, get_settings
 from graphqna.config.settings import DEFAULT_EMBEDDING_DIMENSIONS
 from graphqna.db import Neo4jDatabase
+from graphqna.messages import fill_response_messages
 from graphqna.models.response import QueryResponse, VectorQueryResult
 from graphqna.retrieval.base import BaseRetriever
 from graphqna.embeddings import require_dimensions
@@ -125,7 +126,8 @@ class VectorRetriever(BaseRetriever):
         
         # Create the prompt template for vector-based retrieval
         self.prompt_template = RagTemplate(
-            template="""
+            template=fill_response_messages(
+                """
             Answer the following question based solely on the information from the retrieved content:
             
             Question: {query_text}
@@ -135,11 +137,14 @@ class VectorRetriever(BaseRetriever):
             Guidelines:
             1. Use ONLY information that is EXPLICITLY stated in the retrieved content.
             2. If the information is insufficient for a complete answer, only provide what can be directly verified.
-            3. If no relevant information is found, respond with "Not applicable: This information is not available in the Hero by Vivun knowledge base."
+            3. If no relevant information is found, respond with "{not_applicable}"
             4. DO NOT use your general knowledge - rely SOLELY on the retrieved content.
             5. Do not invent details not present in the retrieved content.
-            6. End with: "Please verify this information in the Hero by Vivun documentation for the most up-to-date details."
+            6. End with: "{verify_info}"
             """,
+                self.settings.domain_name,
+                self.settings.response_templates,
+            ),
             expected_inputs=["context", "query_text"]
         )
         

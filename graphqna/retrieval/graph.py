@@ -11,6 +11,7 @@ from neo4j_graphrag.retrievers import VectorCypherRetriever
 from graphqna.config import Settings, get_settings
 from graphqna.config.settings import DEFAULT_EMBEDDING_DIMENSIONS
 from graphqna.db import Neo4jDatabase
+from graphqna.messages import fill_response_messages
 from graphqna.models.entity import Entity, Relationship
 from graphqna.models.response import GraphQueryResult, QueryResponse
 from graphqna.retrieval.base import BaseRetriever
@@ -161,7 +162,8 @@ class GraphRetriever(BaseRetriever):
         
         # Create the prompt template for GraphRAG retrieval
         self.prompt_template = RagTemplate(
-            template="""
+            template=fill_response_messages(
+                """
             Answer the following question using the information from both the text chunks and the knowledge graph entities and relationships:
             
             Question: {query_text}
@@ -172,15 +174,18 @@ class GraphRetriever(BaseRetriever):
             1. Use ONLY information that is explicitly stated in the retrieved content or can be directly inferred from the entity relationships.
             2. Pay special attention to the entities, their types, properties, and relationships between them.
             3. If the information is insufficient for a complete answer, only provide what can be directly verified.
-            4. If no relevant information is found, respond with "Not applicable: This information is not available in the Hero by Vivun knowledge base."
+            4. If no relevant information is found, respond with "{not_applicable}"
             5. DO NOT use your general knowledge - rely SOLELY on the retrieved content and entity relationships.
-            6. End with: "Please verify this information in the Hero by Vivun documentation for the most up-to-date details."
+            6. End with: "{verify_info}"
             
             When answering questions about Activity Types, be sure to include:
             - The full name of the Activity Type (including its category)
             - When this Activity Type should be used
             - Any specific scenarios where it's most appropriate
             """,
+                self.settings.domain_name,
+                self.settings.response_templates,
+            ),
             expected_inputs=["context", "query_text"]
         )
         
