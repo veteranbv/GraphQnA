@@ -43,6 +43,21 @@ ALWAYS_RESPOND_CHANNELS = os.environ.get(
     "SLACK_ALWAYS_RESPOND_CHANNELS", "ask_vivun"
 ).split(",")
 
+# The kinds of messages that people write. The others are notices of Slack, such
+# as "has joined the channel", and changes to older messages.
+WRITTEN_BY_PEOPLE = (None, "file_share", "me_message", "thread_broadcast")
+
+
+def failed(question: str, reason: str) -> Dict[str, Any]:
+    """The response for a question that got no answer. The reason is not shown."""
+    return {
+        "answer": "Sorry, I couldn't process your question. Please try again later.",
+        "query": question,
+        "context": [],
+        "query_time": 0,
+        "metadata": {"error": reason},
+    }
+
 
 def query_graphqna(question: str, method: str = "graphrag") -> Dict[str, Any]:
     """
@@ -73,22 +88,18 @@ def query_graphqna(question: str, method: str = "graphrag") -> Dict[str, Any]:
             logger.error(
                 f"Error querying GraphQnA API: {response.status_code} - {response.text}"
             )
-            return {
-                "answer": f"Sorry, I couldn't process your question. (Error: {response.status_code})",
-                "query": question,
-                "context": [],
-                "query_time": 0,
-            }
+            return failed(question, f"status {response.status_code}")
 
-        return response.json()
+        result = response.json()
+        # The API also reports a failed search as an answer, with status 200.
+        error = (result.get("metadata") or {}).get("error")
+        if error:
+            logger.error(f"GraphQnA API could not answer: {error}")
+            return failed(question, error)
+        return result
     except Exception as e:
         logger.error(f"Exception querying GraphQnA API: {str(e)}")
-        return {
-            "answer": f"Sorry, I couldn't process your question. (Error: {str(e)})",
-            "query": question,
-            "context": [],
-            "query_time": 0,
-        }
+        return failed(question, str(e))
 
 
 def format_slack_message(response: Dict[str, Any]) -> Dict[str, Any]:
@@ -259,8 +270,7 @@ def handle_all_messages(event, say, client, context):
         logger.info("Skipping bot message")
         return
 
-    # Skip message changed/deleted events
-    if event.get("subtype") in ["message_changed", "message_deleted"]:
+    if event.get("subtype") not in WRITTEN_BY_PEOPLE:
         logger.info(f"Skipping {event.get('subtype')} event")
         return
 
@@ -367,9 +377,12 @@ def handle_channel_message(event, say, client):
         "not enough context",
     ]
 
-    has_good_answer = not any(
-        phrase.lower() in response.get("answer", "").lower()
-        for phrase in no_info_phrases
+    answer = response.get("answer", "")
+    is_unsure = any(phrase.lower() in answer.lower() for phrase in no_info_phrases)
+    has_good_answer = not (
+        is_unsure
+        or "Not applicable:" in answer
+        or (response.get("metadata") or {}).get("error")
     )
 
     # Only respond if we have a good answer OR we're in an always-respond channel
@@ -379,15 +392,13 @@ def handle_channel_message(event, say, client):
         )
         return
 
-    # If we're in an always-respond channel but don't have a good answer, modify the response
-    if not has_good_answer and is_always_respond:
+    # If we're in an always-respond channel but the answer is unsure, modify the response
+    if is_unsure:
         logger.info(
             "In always-respond channel but no good answer - will add disclaimer"
         )
-        current_answer = response.get("answer", "")
         response["answer"] = (
-            "I'm not entirely sure about this, but here's what I found:\n\n"
-            + current_answer
+            "I'm not entirely sure about this, but here's what I found:\n\n" + answer
         )
 
     # Send the response in a thread
