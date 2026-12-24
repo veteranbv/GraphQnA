@@ -48,11 +48,11 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--move-processed", "-m", action="store_true",
-        help="Move successfully processed files to the processed directory"
+        help="Copy successfully processed files to the processed directory"
     )
     parser.add_argument(
         "--skip-existing", action="store_true",
-        help="Skip files that have already been processed"
+        help="Skip files that are in the database and have not changed"
     )
     parser.add_argument(
         "--batch-size", type=int, default=5,
@@ -102,21 +102,8 @@ def execute(args: argparse.Namespace) -> int:
             print(f"No files matching pattern '{pattern}' found in {dir_path}")
             return 1
     
-    # Skip files that have been processed if requested. A cleared database needs them again.
-    if args.skip_existing and not args.clear:
-        processed_dir = settings.data_dir / "processed"
-        processed_files = set()
-        if processed_dir.exists():
-            processed_files = {f.stem for f in processed_dir.glob("*") if f.is_file()}
-            
-        files_to_process = [
-            f for f in files_to_process 
-            if f.stem not in processed_files
-        ]
-        
-        if not files_to_process:
-            print("All files have already been processed")
-            return 0
+    # --file can name a file of --directory
+    files_to_process = list(dict.fromkeys(files_to_process))
     
     # Sort files by modification time (newest first)
     files_to_process.sort(key=lambda f: f.stat().st_mtime, reverse=True)
@@ -136,6 +123,18 @@ def execute(args: argparse.Namespace) -> int:
     
     # Create ingestion pipeline
     pipeline = IngestionPipeline()
+    
+    # Skip files that are stored if requested. A cleared database needs them again.
+    if args.skip_existing and not args.clear:
+        try:
+            files_to_process = [f for f in files_to_process if not is_stored(pipeline, f)]
+        except Exception as e:
+            print(f"Error: {str(e)}")
+            return 1
+        
+        if not files_to_process:
+            print("All files have already been processed")
+            return 0
     
     # Process files
     total_files = len(files_to_process)
@@ -187,6 +186,15 @@ def execute(args: argparse.Namespace) -> int:
     return 0 if error_count == 0 else 1
 
 
+def is_stored(pipeline: IngestionPipeline, file_path: Path) -> bool:
+    """Check whether a file is in the database and has not changed since."""
+    try:
+        document = Document.from_file(file_path)
+    except Exception:
+        return False  # The ingestion says what is wrong with it
+    return pipeline.embedder.is_stored(document)
+
+
 async def process_batches(
     pipeline: IngestionPipeline,
     files: List[Path],
@@ -225,7 +233,7 @@ async def process_batches(
             if result["status"] == "success":
                 success_count += 1
                 
-                # Move to processed directory if requested
+                # Copy to processed directory if requested
                 if args.move_processed:
                     try:
                         source_path = result["file_path"]
@@ -238,7 +246,7 @@ async def process_batches(
                         shutil.copy2(source_path, target_path)
                         print(f"Copied {source_path.name} to processed directory")
                     except Exception as e:
-                        print(f"Error moving file to processed directory: {str(e)}")
+                        print(f"Error copying file to processed directory: {str(e)}")
             else:
                 error_count += 1
     

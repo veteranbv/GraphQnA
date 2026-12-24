@@ -230,7 +230,7 @@ The ingestion process converts documents into a knowledge graph with embeddings,
 ### File Organization
 
 - **Raw Data**: Place source files in `data/raw/`
-- **Processed Data**: Successfully processed files move to `data/processed/`
+- **Processed Data**: With `--move-processed`, successfully processed files are copied to `data/processed/`
 - **Logs**: System logs are stored in `logs/`
 - **Output**: Generated outputs appear in `output/`
 
@@ -248,12 +248,14 @@ python -m graphqna ingest --directory data/raw --pattern "*.md"
 # Clear database before ingestion
 python -m graphqna ingest --file path/to/document.md --clear
 
-# Move processed files
+# Copy processed files to data/processed
 python -m graphqna ingest --directory data/raw --move-processed
 
-# Skip already processed files
+# Skip files that are in the database and have not changed
 python -m graphqna ingest --directory data/raw --skip-existing
 ```
+
+If you ingest a file again from the same path, the new version replaces the old one.
 
 #### Using the Convenience Script
 

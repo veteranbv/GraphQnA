@@ -206,7 +206,10 @@ class IngestionPipeline:
                 "document": storage_result,
             }
             
-        # Step 5: Get database statistics
+        # Step 5: Replace older versions, now that the new one is complete
+        self.embedder.finish_document(document, storage_result["document_id"])
+        
+        # Step 6: Get database statistics
         stats = self.db.get_database_stats()
         vector_stats = self.vector_index.get_index_stats()
         

@@ -260,3 +260,33 @@ def test_the_database_is_cleared_only_for_a_file_that_can_be_read(ingest, tmp_pa
     events.clear()
     asyncio.run(pipeline.ingest_document(tmp_path / name))
     assert "cleared" not in events
+
+
+@pytest.mark.parametrize("stored", ["success", "error"])
+@pytest.mark.parametrize("graph", ["success", "error"])
+def test_the_old_version_stays_until_the_new_one_is_complete(ingest, stored, graph):
+    steps = []
+
+    async def embed(document):
+        return document
+
+    async def build(document, advanced_kg):
+        steps.append("graph")
+        return {"status": graph}
+
+    pipeline = object.__new__(ingest.pipeline.IngestionPipeline)
+    pipeline.chunker = SimpleNamespace(chunk_document=lambda document: document)
+    pipeline.embedder = SimpleNamespace(
+        embed_document_async=embed,
+        store_document_embeddings=lambda document: steps.append("stored") or {"status": stored, "document_id": "4:x:7"},
+        finish_document=lambda document, document_id: steps.append(document_id),
+    )
+    pipeline._build_knowledge_graph = build
+    pipeline.db = SimpleNamespace(get_database_stats=dict)
+    pipeline.vector_index = SimpleNamespace(get_index_stats=dict)
+    document = SimpleNamespace(chunks=[], metadata=SimpleNamespace(source="a.md"))
+    result = asyncio.run(pipeline._process_document(document))
+    if stored == graph == "success":
+        assert (result["status"], steps) == ("success", ["stored", "graph", "4:x:7"])
+    else:
+        assert (result["status"], "4:x:7" in steps) == ("error", False)

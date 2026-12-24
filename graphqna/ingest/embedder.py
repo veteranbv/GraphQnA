@@ -1,7 +1,9 @@
 """Document embedding utilities for generating vector representations."""
 
 import asyncio
+import json
 import logging
+from hashlib import sha256
 from typing import Any, Dict, List, Optional, Union
 
 from neo4j_graphrag.embeddings import OpenAIEmbeddings
@@ -269,3 +271,67 @@ class ChunkEmbedder:
             "chunks_created": chunks_created,
             "chunks_with_embeddings": chunks_with_embeddings,
         }
+
+    def finish_document(self, document: Document, document_id: str) -> None:
+        """
+        Mark a document as complete, and remove what is stored from older versions of it.
+
+        Entities stay as long as another passage mentions them.
+
+        Args:
+            document: Document that was stored with its entities
+            document_id: Element ID of its node
+        """
+        graph = self.settings.graph
+        query = f"""
+        MATCH (new) WHERE elementId(new) = $document_id
+        SET new.checksum = $checksum
+        WITH new
+        MATCH (old:{graph.document_label} {{source: $source}}) WHERE old <> new
+        OPTIONAL MATCH (chunk)-[:{graph.part_of_document_rel}]->(old)
+        OPTIONAL MATCH (entity)-[:{graph.from_chunk_rel}]->(chunk)
+        WITH collect(DISTINCT old) + collect(DISTINCT chunk) AS outdated,
+             collect(DISTINCT entity) AS entities
+        FOREACH (node IN outdated | DETACH DELETE node)
+        WITH entities
+        UNWIND entities AS entity
+        WITH entity WHERE NOT EXISTS {{ (entity)-[:{graph.from_chunk_rel}]->() }}
+        DETACH DELETE entity
+        """
+        self.db.execute_write(
+            query,
+            {
+                "document_id": document_id,
+                "checksum": self._checksum(document),
+                "source": document.metadata.source,
+            },
+        )
+
+    def is_stored(self, document: Document) -> bool:
+        """
+        Check whether this version of a document, and no other one, is in the database.
+
+        Other settings for the embeddings or the chunks make it another version.
+
+        Args:
+            document: Document to look for
+
+        Returns:
+            True if there is nothing to do for it
+        """
+        query = f"""
+        MATCH (d:{self.settings.graph.document_label} {{source: $source}})
+        RETURN count(d) = 1 AND collect(d.checksum) = [$checksum] AS stored
+        """
+        params = {"source": document.metadata.source, "checksum": self._checksum(document)}
+        return self.db.execute_read(query, params)[0]["stored"]
+
+    def _checksum(self, document: Document) -> str:
+        chunking = self.settings.chunking
+        version = [
+            self.settings.llm.embedding_model,
+            chunking.chunk_size,
+            chunking.chunk_overlap,
+            document.text,
+        ]
+        return sha256(json.dumps(version).encode()).hexdigest()
