@@ -124,6 +124,13 @@ def execute(args: argparse.Namespace) -> int:
     # Create ingestion pipeline
     pipeline = IngestionPipeline()
     
+    # Check this once for all files, and before the database is cleared
+    try:
+        pipeline.vector_index.check_settings()
+    except Exception as e:
+        print(f"Error: {str(e)}")
+        return 1
+    
     # Skip files that are stored if requested. A cleared database needs them again.
     if args.skip_existing and not args.clear:
         try:

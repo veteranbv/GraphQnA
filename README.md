@@ -530,7 +530,7 @@ GraphQnA can be configured through environment variables or the `.env` file:
 
 ### Vector Dimension Mismatch
 
-If you encounter "Index query vector has X dimensions, but indexed vectors have Y dimensions":
+If you encounter "Index query vector has X dimensions, but indexed vectors have Y dimensions" or "The vector index has X dimensions, EMBEDDING_DIMENSIONS is Y":
 
 1. **Check settings**:
 

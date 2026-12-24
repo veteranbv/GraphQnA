@@ -8,6 +8,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+
 INGEST = Path(__file__).resolve().parents[2] / "graphqna/ingest"
 
 
@@ -267,6 +268,7 @@ def test_the_database_is_cleared_only_for_a_file_that_can_be_read(ingest, tmp_pa
     events = []
     pipeline = object.__new__(ingest.pipeline.IngestionPipeline)
     pipeline.db = SimpleNamespace(clear_database=lambda: events.append("cleared"))
+    pipeline.vector_index = SimpleNamespace(check_settings=lambda: None)
 
     async def process(document, version, lock, advanced_kg):
         events.append(document.text)
@@ -323,7 +325,7 @@ def test_only_a_document_with_its_graph_is_complete(ingest, monkeypatch, tmp_pat
     )
     pipeline._build_knowledge_graph = build
     pipeline.db = SimpleNamespace(get_database_stats=dict)
-    pipeline.vector_index = SimpleNamespace(get_index_stats=dict)
+    pipeline.vector_index = SimpleNamespace(get_index_stats=dict, check_settings=lambda: None)
     (tmp_path / "a.md").write_text("old text")
     if RuntimeError in (type(stored), type(graph)) and stored != "error":
         with pytest.raises(RuntimeError):
@@ -430,3 +432,43 @@ def test_facts_are_counted_once_when_the_transaction_runs_again(ingest):
     pipeline.versions.replace_older = lambda version, write_facts: [write_facts("tx"), write_facts("tx")]
     result = _build(ingest, ["stoneware"], pipeline=pipeline)
     assert (result["nodes"], result["relationships"]) == (2, 1)
+
+
+def test_an_index_with_other_settings_stops_the_ingest_first(ingest, tmp_path):
+    (tmp_path / "a.md").write_text("stoneware")
+
+    def check():
+        raise ValueError("The vector index has 1536 dimensions")
+
+    pipeline = object.__new__(ingest.pipeline.IngestionPipeline)
+    pipeline.db = pipeline._process_document = None
+    pipeline.versions = SimpleNamespace(new_version=lambda: nullcontext("v3"))
+    pipeline.vector_index = SimpleNamespace(check_settings=check)
+    result = asyncio.run(pipeline.ingest_document(tmp_path / "a.md", clear_database=True))
+    assert (result["status"], result["message"]) == ("error", "The vector index has 1536 dimensions")
+
+
+def test_the_schema_is_tried_again_after_a_failed_call(ingest):
+    """One failed call made "Entity" the only type for all files of a run."""
+    answers = [ConnectionError("overloaded"), "Clay", "Glaze"]
+    prompts = []
+
+    def ask(kind, messages):
+        if kind is ingest.kg_builder.KnowledgeGraph:
+            prompts.append(messages[0])
+            return kind(nodes=[], relationships=[])
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return kind(labels=[answer], relationshipTypes=["NEEDS"])
+
+    pipeline = _pipeline(ingest, Driver())
+    pipeline.detected_schema = None
+    pipeline.kg_builder.llm = SimpleNamespace(
+        with_structured_output=lambda kind: SimpleNamespace(invoke=lambda messages: ask(kind, messages))
+    )
+    for _ in range(3):
+        assert _build(ingest, ["stoneware"], pipeline=pipeline)["status"] == "success"
+    assert ["Schema to follow" in prompt for prompt in prompts] == [False, True, True]
+    assert ["Node Types: Clay" in prompt for prompt in prompts] == [False, True, True]
+    assert answers == ["Glaze"], "the third document uses the schema of the second"
