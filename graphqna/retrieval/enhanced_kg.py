@@ -12,6 +12,7 @@ from graphqna.db import Neo4jDatabase
 from graphqna.models.response import QueryResponse, KnowledgeGraphQueryResult
 from graphqna.models.entity import Entity, Relationship
 from graphqna.retrieval.base import BaseRetriever
+from graphqna.sources import plain
 
 logger = logging.getLogger(__name__)
 
@@ -364,7 +365,7 @@ class EnhancedKGRetriever(BaseRetriever):
                 )
 
             # Execute the query and get results
-            results = self._execute_cypher(cypher)
+            results = plain(self._execute_cypher(cypher))
 
             # Generate answer from results
             answer = self._generate_answer(query, results, cypher)
