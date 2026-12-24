@@ -3,7 +3,7 @@
 import logging
 import os
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv
 
@@ -46,6 +46,10 @@ ALWAYS_RESPOND_CHANNELS = os.environ.get(
 # The kinds of messages that people write. The others are notices of Slack, such
 # as "has joined the channel", and changes to older messages.
 WRITTEN_BY_PEOPLE = (None, "file_share", "me_message", "thread_broadcast")
+
+# Slack refuses a message with more than 3000 characters in one text block. Stay
+# below that, in case it counts an emoji as more than one character.
+MAX_TEXT = 2800
 
 
 def failed(question: str, reason: str) -> Dict[str, Any]:
@@ -102,7 +106,22 @@ def query_graphqna(question: str, method: str = "graphrag") -> Dict[str, Any]:
         return failed(question, str(e))
 
 
-def format_slack_message(response: Dict[str, Any]) -> Dict[str, Any]:
+def split_text(text: str) -> List[str]:
+    """Split a long text for Slack, after a paragraph, a line or a word if possible."""
+    parts = []
+    while len(text) > MAX_TEXT:
+        for sign in ("\n\n", "\n", " "):
+            end = text.rfind(sign, MAX_TEXT // 2, MAX_TEXT)
+            if end != -1:
+                break
+        else:
+            sign, end = "", MAX_TEXT
+        parts.append(text[:end])
+        text = text[end + len(sign) :]
+    return parts + [text]
+
+
+def format_slack_messages(response: Dict[str, Any]) -> List[Dict[str, Any]]:
     """
     Format a response for Slack display.
 
@@ -110,38 +129,39 @@ def format_slack_message(response: Dict[str, Any]) -> Dict[str, Any]:
         response: The API response
 
     Returns:
-        Formatted Slack message blocks
+        Formatted Slack messages. A long answer needs more than one.
     """
     # Check for errors
     if "error" in response:
-        return {
-            "blocks": [
-                {
-                    "type": "section",
-                    "text": {
-                        "type": "mrkdwn",
-                        "text": f"*Error:* {response.get('error')}",
+        return [
+            {
+                "blocks": [
+                    {
+                        "type": "section",
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": f"*Error:* {response.get('error')}",
+                        },
                     },
-                },
-                {
-                    "type": "section",
-                    "text": {
-                        "type": "mrkdwn",
-                        "text": f"Details: {response.get('details', 'No details provided')}",
+                    {
+                        "type": "section",
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": f"Details: {response.get('details', 'No details provided')}",
+                        },
                     },
-                },
-            ]
-        }
+                ]
+            }
+        ]
 
     # Regular response
+    answer = f"*Answer:*\n{response.get('answer', 'No answer provided')}"
+    sections = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": part}}
+        for part in split_text(answer)
+    ]
     blocks = [
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": f"*Answer:*\n{response.get('answer', 'No answer provided')}",
-            },
-        },
+        sections[-1],
         {
             "type": "context",
             "elements": [
@@ -191,7 +211,7 @@ def format_slack_message(response: Dict[str, Any]) -> Dict[str, Any]:
         ]
     )
 
-    return {"blocks": blocks}
+    return [{"blocks": [section]} for section in sections[:-1]] + [{"blocks": blocks}]
 
 
 def mentions_user(text: Optional[str], user_id: Optional[str]) -> bool:
@@ -248,16 +268,15 @@ def handle_app_mention(event, say, client):
     response = query_graphqna(question)
 
     # Send the formatted response in a thread
-    try:
-        client.chat_postMessage(
-            channel=event["channel"],
-            thread_ts=reply_ts,
-            **format_slack_message(response),
-        )
-    except Exception as e:
-        logger.error(f"Error sending app_mention response: {str(e)}")
-        # Fallback to simple say
-        say(**format_slack_message(response))
+    for message in format_slack_messages(response):
+        try:
+            client.chat_postMessage(
+                channel=event["channel"], thread_ts=reply_ts, **message
+            )
+        except Exception as e:
+            logger.error(f"Error sending app_mention response: {str(e)}")
+            # Try this part once more, the parts before it have arrived
+            say(**message, thread_ts=reply_ts)
 
 
 @app.event("message")
@@ -317,7 +336,8 @@ def handle_direct_message(event, say):
     response = query_graphqna(question)
 
     # Send the formatted response
-    say(**format_slack_message(response))
+    for message in format_slack_messages(response):
+        say(**message)
 
 
 def handle_channel_message(event, say, client):
@@ -402,26 +422,24 @@ def handle_channel_message(event, say, client):
         )
 
     # Send the response in a thread
-    try:
-        client.chat_postMessage(
-            channel=event["channel"],
-            thread_ts=reply_ts,
-            **format_slack_message(response),
-        )
-        logger.info("Sent response in thread")
-    except Exception as e:
-        logger.error(f"Error sending response: {str(e)}")
-
-        # Fallback - try to send a simpler message
+    for message in format_slack_messages(response):
         try:
             client.chat_postMessage(
-                channel=event["channel"],
-                thread_ts=reply_ts,
-                text=f"I found an answer: {response.get('answer', 'No answer available')}",
+                channel=event["channel"], thread_ts=reply_ts, **message
             )
-        except Exception as e2:
-            logger.error(f"Failed to send even the fallback message: {str(e2)}")
-            pass
+            logger.info("Sent response in thread")
+        except Exception as e:
+            logger.error(f"Error sending response: {str(e)}")
+
+            # Fallback - try to send this part as a simpler message
+            try:
+                client.chat_postMessage(
+                    channel=event["channel"],
+                    thread_ts=reply_ts,
+                    text=message["blocks"][0]["text"]["text"],
+                )
+            except Exception as e2:
+                logger.error(f"Failed to send even the fallback message: {str(e2)}")
 
 
 @app.action("feedback_helpful")
@@ -429,7 +447,10 @@ def handle_helpful_feedback(ack, body, say):
     """Handle positive feedback."""
     ack()
     user = body["user"]["name"]
-    say(f"Thanks for the feedback, {user}! I'm glad the answer was helpful.")
+    say(
+        f"Thanks for the feedback, {user}! I'm glad the answer was helpful.",
+        thread_ts=body["message"].get("thread_ts"),
+    )
     # In a real implementation, you would log this feedback for improvement
 
 
@@ -472,7 +493,10 @@ def handle_not_helpful_feedback(ack, body, say, client):
         )
     except Exception as e:
         logger.error(f"Error opening feedback modal: {str(e)}")
-        say(f"Thanks for the feedback, {user}. Sorry the answer wasn't helpful!")
+        say(
+            f"Thanks for the feedback, {user}. Sorry the answer wasn't helpful!",
+            thread_ts=body["message"].get("thread_ts"),
+        )
 
 
 @app.view("feedback_modal")
@@ -490,10 +514,10 @@ def handle_feedback_submission(ack, body, view, say, client):
     # In a production system, this would be stored in a database
     # and potentially used for model fine-tuning
 
-    # Send a thank you message in the original channel
+    # Send a thank you message to the user. Slack needs the ID, not the name.
     try:
         client.chat_postMessage(
-            channel=user,
+            channel=body["user"]["id"],
             text="Thank you for your feedback! We'll use it to improve future responses.",
         )
     except Exception as e:

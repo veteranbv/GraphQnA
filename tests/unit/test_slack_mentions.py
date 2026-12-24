@@ -172,3 +172,105 @@ def test_an_answer_from_the_api_is_posted(bot, monkeypatch):
     client = Client()
     bot.handle_all_messages(_event("what is a chunk?"), None, client, BOT)
     assert "A chunk is part of a document." in str(client.posted)
+
+
+class StrictClient(Client):
+    """Refuses what Slack refuses."""
+
+    def chat_postMessage(self, channel, text="", blocks=(), **message):
+        for block in blocks:
+            if block["type"] == "section" and not 1 <= len(block["text"]["text"]) <= 3000:
+                raise ValueError("invalid_blocks")
+        if not channel.startswith(("C", "D", "U")):
+            raise ValueError("channel_not_found")
+        super().chat_postMessage(channel=channel, text=text, blocks=blocks, **message)
+
+
+def _shown(messages):
+    sections = [b["text"]["text"] for m in messages for b in m.get("blocks", ()) if b["type"] == "section"]
+    return " ".join(sections).split()
+
+
+@pytest.mark.parametrize("way", ["mention", "channel", "im"])
+@pytest.mark.parametrize("words, messages", [(100, 1), (900, 3), (3000, 10)])
+def test_a_long_answer_arrives_complete(bot, monkeypatch, way, words, messages):
+    """Slack refused the whole message, and the user only saw "Thinking about"."""
+    answer = " ".join(f"word{i}" for i in range(words))
+    monkeypatch.setattr(bot, "query_graphqna", lambda question: {"answer": answer})
+    client = StrictClient()
+    if way == "mention":
+        bot.handle_app_mention(_event("<@U0BOT> what is a chunk?"), None, client)
+    else:
+        say = lambda text="", **message: client.chat_postMessage("D1", text, **message)  # noqa: E731
+        bot.handle_all_messages(_event("what is a chunk?", way), say, client, BOT)
+    posted = [message for message in client.posted if message["blocks"]]
+    assert _shown(posted) == ["*Answer:*", *answer.split()]
+    assert len(posted) == messages
+    # Only the last message has the buttons, and all of them are in the thread
+    assert ["actions" in str(message) for message in posted] == [False] * (messages - 1) + [True]
+    assert {message.get("thread_ts") for message in posted} == {None if way == "im" else "1.0"}
+
+
+@pytest.mark.parametrize(
+    "text, parts",
+    [
+        ("a" * 2800, ["a" * 2800]),
+        ("a" * 2801, ["a" * 2800, "a"]),
+        ("a" * 2000 + "\n\nb\nc d" + "e" * 900, ["a" * 2000, "b\nc d" + "e" * 900]),
+        ("a" * 2000 + "\n  b c" + "e" * 900, ["a" * 2000, "  b c" + "e" * 900]),
+        ("a" * 2000 + " b" + "e" * 900, ["a" * 2000, "b" + "e" * 900]),
+        ("a\n\n" + "b" * 2900, ["a\n\n" + "b" * 2797, "b" * 103]),
+    ],
+)
+def test_a_text_is_split_where_it_hurts_least(bot, text, parts):
+    assert bot.split_text(text) == parts
+
+
+@pytest.mark.parametrize("place", [{"thread_ts": "1.0"}, {}])
+def test_the_thanks_for_feedback_go_to_the_right_place(bot, place):
+    client = StrictClient()
+    say = lambda text, **message: client.chat_postMessage("C1", text, **message)  # noqa: E731
+    body = {"user": {"id": "U0ANN", "name": "ann"}, "message": {"ts": "2.0", **place}, "trigger_id": "t"}
+
+    bot.handle_helpful_feedback(lambda: None, body, say)
+    bot.handle_not_helpful_feedback(lambda: None, body, say, client)  # The client has no views_open
+    assert [message["thread_ts"] for message in client.posted] == [place.get("thread_ts")] * 2
+
+    view = {"state": {"values": {"feedback_input": {"feedback_text": {"value": "Too long"}}}}}
+    bot.handle_feedback_submission(lambda: None, body, view, None, client)
+    assert client.posted[2]["channel"] == "U0ANN"
+
+
+@pytest.mark.parametrize("way", ["mention", "channel"])
+@pytest.mark.parametrize("broken", [0, 1, 2])
+def test_only_the_part_that_failed_is_sent_again(bot, monkeypatch, way, broken):
+    answer = " ".join(f"word{i}" for i in range(900))
+    monkeypatch.setattr(bot, "query_graphqna", lambda question: {"answer": answer})
+    client = StrictClient()
+    send, calls = client.chat_postMessage, []
+
+    def flaky(**message):
+        if message.get("blocks"):
+            calls.append(message)
+            if len(calls) == broken + 1:
+                raise ConnectionError("timeout")
+        send(**message)
+
+    client.chat_postMessage = flaky
+    say = lambda **message: send(channel="C1", **message)  # noqa: E731
+    if way == "mention":
+        bot.handle_app_mention(_event("<@U0BOT> what is a chunk?"), say, client)
+        client.posted.pop(0)  # Thinking about
+    else:
+        bot.handle_all_messages(_event("what is a chunk?"), say, client, BOT)
+    parts = [message["text"] or " ".join(_shown([message])) for message in client.posted]
+    assert " ".join(parts).split() == ["*Answer:*", *answer.split()]
+    assert len(parts) == 3
+    assert {message["thread_ts"] for message in client.posted} == {"1.0"}
+
+
+def test_a_channel_that_cannot_be_reached_is_only_logged(bot):
+    client = Client()
+    client.chat_postMessage = lambda **message: 1 / 0
+    bot.handle_all_messages(_event("what is a chunk?"), None, client, BOT)
+    assert bot.asked == ["what is a chunk?"]
