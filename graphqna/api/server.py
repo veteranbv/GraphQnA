@@ -3,6 +3,7 @@
 import logging
 import os
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from logging.handlers import TimedRotatingFileHandler
 from typing import Any, Dict
@@ -78,8 +79,17 @@ def setup_log_rotation():
 # Initialize security logger
 security_logger = setup_log_rotation()
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Close the shared database connection when the server stops."""
+    yield
+    Neo4jDatabase(settings=get_settings()).close()
+
+
 # Create application
 app = FastAPI(
+    lifespan=lifespan,
     title="GraphQnA API",
     description="API for Graph-Enhanced Question Answering powered by Neo4j",
     version="0.1.0",
@@ -193,14 +203,15 @@ def verify_api_key(
     return api_key
 
 
+# The endpoints below call the database and the model with blocking code. Declare
+# them with def, so FastAPI runs each request in its own thread. With async def,
+# one question holds up every other request until it is answered.
+
+
 # Dependency for database connection
 def get_db(settings: Settings = Depends(get_api_settings)):
-    """Get database connection."""
-    db = Neo4jDatabase(settings=settings)
-    try:
-        yield db
-    finally:
-        db.close()
+    """Get the database connection. All requests share it, so do not close it."""
+    return Neo4jDatabase(settings=settings)
 
 
 # Dependency for retrieval service
@@ -208,15 +219,11 @@ def get_retrieval_service(
     db: Neo4jDatabase = Depends(get_db), settings: Settings = Depends(get_api_settings)
 ):
     """Get retrieval service."""
-    service = RetrievalService(db=db, settings=settings)
-    try:
-        yield service
-    finally:
-        service.close()
+    return RetrievalService(db=db, settings=settings)
 
 
 @app.get("/api/health", response_model=HealthResponse)
-async def health_check(
+def health_check(
     db: Neo4jDatabase = Depends(get_db), settings: Settings = Depends(get_api_settings)
 ):
     """
@@ -242,7 +249,7 @@ async def health_check(
 @app.get(
     "/api/info", response_model=InfoResponse, dependencies=[Depends(verify_api_key)]
 )
-async def get_info(
+def get_info(
     db: Neo4jDatabase = Depends(get_db), settings: Settings = Depends(get_api_settings)
 ):
     """
@@ -291,7 +298,7 @@ async def get_info(
 @app.post(
     "/api/query", response_model=Dict[str, Any], dependencies=[Depends(verify_api_key)]
 )
-async def query(
+def query(
     request: QueryRequest,
     service: RetrievalService = Depends(get_retrieval_service),
     settings: Settings = Depends(get_api_settings),
@@ -342,7 +349,7 @@ async def query(
 @app.post(
     "/api/ingest", response_model=IngestResponse, dependencies=[Depends(verify_api_key)]
 )
-async def ingest_document(request: IngestRequest):
+def ingest_document(request: IngestRequest):
     """
     Ingest a document into the knowledge base. Not available yet.
 
