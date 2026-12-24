@@ -87,11 +87,13 @@ def test_a_vector_of_the_wrong_length_stops_the_ingest(make_embedder):
 
 
 def test_a_document_with_every_embedding_stored_is_a_success(make_embedder):
-    embedder = make_embedder(model_length=4, index_length=4)
+    stored = []
+    embedder = make_embedder(4, 4, upsert=lambda node_id, vector: stored.append(node_id) or True)
     document = asyncio.run(embedder.embed_document_async(_document()))
     result = embedder.store_document_embeddings(document)
     assert result["status"] == "success"
     assert result["chunks_with_embeddings"] == 2
+    assert [chunk.metadata["element_id"] for chunk in document.chunks] == stored
 
 
 def test_a_chunk_without_its_embedding_is_reported(make_embedder):

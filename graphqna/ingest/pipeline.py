@@ -15,7 +15,12 @@ from graphqna.ingest.chunker import DocumentChunker
 from graphqna.ingest.embedder import ChunkEmbedder
 from graphqna.ingest.kg_builder import KnowledgeGraphBuilder, Schema
 from graphqna.ingest.kg_importer import KnowledgeGraphImporter
-from graphqna.ingest.kg_writer import CheckedNeo4jWriter
+from graphqna.ingest.kg_writer import (
+    CheckedNeo4jWriter,
+    NoEmbeddings,
+    StoredChunks,
+    lexical_graph_config,
+)
 from graphqna.models.document import Document
 
 logger = logging.getLogger(__name__)
@@ -279,7 +284,8 @@ class IngestionPipeline:
                 kg_builder = SimpleKGPipeline(
                     llm=self.llm,
                     driver=self.db.get_driver(),
-                    embedder=self.embedder.embedder,
+                    embedder=NoEmbeddings(),
+                    text_splitter=StoredChunks(document.chunks),
                     from_pdf=document.metadata.mime_type == "application/pdf",
                     entities=self.settings.entity_definitions,
                     relations=self.settings.relation_definitions,
@@ -287,17 +293,12 @@ class IngestionPipeline:
                     kg_writer=CheckedNeo4jWriter(
                         driver=self.db.get_driver(),
                         neo4j_database=self.settings.neo4j.database,
+                        graph=self.settings.graph,
+                        chunks=document.chunks,
                     ),
                     perform_entity_resolution=True,
                     neo4j_database=self.settings.neo4j.database,
-                    lexical_graph_config={
-                        "chunk_node_label": self.settings.graph.chunk_label,
-                        "document_node_label": self.settings.graph.document_label,
-                        "chunk_to_document_relationship_type": self.settings.graph.part_of_document_rel,
-                        "next_chunk_relationship_type": self.settings.graph.next_chunk_rel,
-                        "node_to_chunk_relationship_type": self.settings.graph.from_chunk_rel,
-                        "chunk_embedding_property": self.settings.vector.embedding_property,
-                    }
+                    lexical_graph_config=lexical_graph_config(self.settings.graph),
                 )
                 
                 # Run the legacy pipeline
@@ -319,7 +320,8 @@ class IngestionPipeline:
                 kg_builder = SimpleKGPipeline(
                     llm=self.llm,
                     driver=self.db.get_driver(),
-                    embedder=self.embedder.embedder,
+                    embedder=NoEmbeddings(),
+                    text_splitter=StoredChunks(document.chunks),
                     from_pdf=document.metadata.mime_type == "application/pdf",
                     entities=None,
                     relations=None,
@@ -327,17 +329,12 @@ class IngestionPipeline:
                     kg_writer=CheckedNeo4jWriter(
                         driver=self.db.get_driver(),
                         neo4j_database=self.settings.neo4j.database,
+                        graph=self.settings.graph,
+                        chunks=document.chunks,
                     ),
                     perform_entity_resolution=True,
                     neo4j_database=self.settings.neo4j.database,
-                    lexical_graph_config={
-                        "chunk_node_label": self.settings.graph.chunk_label,
-                        "document_node_label": self.settings.graph.document_label,
-                        "chunk_to_document_relationship_type": self.settings.graph.part_of_document_rel,
-                        "next_chunk_relationship_type": self.settings.graph.next_chunk_rel,
-                        "node_to_chunk_relationship_type": self.settings.graph.from_chunk_rel,
-                        "chunk_embedding_property": self.settings.vector.embedding_property,
-                    }
+                    lexical_graph_config=lexical_graph_config(self.settings.graph),
                 )
                 
                 # Run the legacy pipeline

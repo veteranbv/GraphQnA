@@ -237,6 +237,7 @@ class ChunkEmbedder:
                 continue
                 
             chunk_id = chunk_result["chunk_id"]
+            chunk.metadata["element_id"] = chunk_id
             chunks_created += 1
             previous_chunk_id = chunk_id
             
