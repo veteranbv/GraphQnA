@@ -13,7 +13,7 @@ load_dotenv()
 
 # Get the API key from environment
 API_KEY = os.getenv("GRAPHQNA_API_KEY")
-print(f"API Key: {API_KEY[:5]}..." if API_KEY else "API Key not found")
+print("API key found" if API_KEY else "API key not found")
 
 # Test API endpoints
 BASE_URL = "http://localhost:8000"

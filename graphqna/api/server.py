@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security.api_key import APIKeyHeader
 from pydantic import ValidationError
 
+from graphqna.api.auth import is_valid_key, require_configured_key
 from graphqna.api.models import (
     HealthResponse,
     InfoResponse,
@@ -82,7 +83,8 @@ security_logger = setup_log_rotation()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Close the shared database connection when the server stops."""
+    """Check the key on start, close the shared database connection on stop."""
+    require_configured_key(get_settings().api_key)
     yield
     Neo4jDatabase(settings=get_settings()).close()
 
@@ -162,7 +164,7 @@ def verify_api_key(
     api_key: str = Security(api_key_header),
     settings: Settings = Depends(get_api_settings),
 ):
-    """Verify API key with case-insensitive comparison."""
+    """Verify the API key of a request."""
     # Apply rate limiting first
     client_ip = "unknown"
     try:
@@ -176,14 +178,6 @@ def verify_api_key(
             status_code=429, detail="Too many requests. Please try again later."
         )
 
-    # Check for API key configuration
-    if not settings.api_key:
-        # If no API key is configured, allow access but warn (development mode)
-        security_logger.warning(
-            "Security alert: No API key configured. Running in insecure mode."
-        )
-        return api_key
-
     # Check if API key was provided
     if not api_key:
         security_logger.warning(
@@ -191,13 +185,8 @@ def verify_api_key(
         )
         raise HTTPException(status_code=403, detail="API key is required")
 
-    # Case-insensitive comparison
-    if api_key.lower() != settings.api_key.lower():
-        # Sanitize key for logging (show only first few chars)
-        sanitized_key = api_key[:5] + "..." if api_key else "none"
-        security_logger.warning(
-            f"Security alert: Invalid API key ({sanitized_key}) from IP {client_ip}"
-        )
+    if not is_valid_key(api_key, settings.api_key):
+        security_logger.warning(f"Security alert: Invalid API key from IP {client_ip}")
         raise HTTPException(status_code=403, detail="Invalid API key")
 
     return api_key
@@ -389,6 +378,12 @@ async def general_exception_handler(request, exc):
 def start():
     """Start the API server using uvicorn."""
     import uvicorn
+
+    # With reload, uvicorn keeps running when the application cannot start
+    try:
+        require_configured_key(get_settings().api_key)
+    except RuntimeError as error:
+        raise SystemExit(f"Error: {error}")
 
     uvicorn.run("graphqna.api.server:app", host="0.0.0.0", port=8000, reload=True)
 
