@@ -10,6 +10,7 @@ from neo4j_graphrag.retrievers import Text2CypherRetriever
 
 from graphqna.config import Settings, get_settings
 from graphqna.db import Neo4jDatabase
+from graphqna.messages import fill_response_messages
 from graphqna.models.entity import Entity, Relationship
 from graphqna.models.response import KnowledgeGraphQueryResult, QueryResponse
 from graphqna.retrieval.base import BaseRetriever
@@ -62,7 +63,8 @@ class KnowledgeGraphRetriever(BaseRetriever):
         
         # Create the prompt template for kg retrieval
         self.prompt_template = RagTemplate(
-            template="""
+            template=fill_response_messages(
+                """
             Answer the following question based on the information retrieved directly from the knowledge graph:
             
             Question: {query_text}
@@ -77,6 +79,9 @@ class KnowledgeGraphRetriever(BaseRetriever):
             5. Be precise about entities and relationships in your answer, citing the specific data returned.
             6. End with: "{verify_info}"
             """,
+                self.settings.domain_name,
+                self.settings.response_templates,
+            ),
             expected_inputs=["context", "query_text"]
         )
         
