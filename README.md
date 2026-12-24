@@ -154,8 +154,11 @@ Documents are processed through a multi-stage pipeline:
    NEO4J_PASSWORD=your-password
    NEO4J_DATABASE=neo4j
    OPENAI_API_KEY=your-openai-api-key
+   GRAPHQNA_API_KEY=your-api-key
    EMBEDDING_DIMENSIONS=3072  # For text-embedding-3-large
    ```
+
+   `GRAPHQNA_API_KEY` protects the REST API. `./secure_deploy.sh --new-key` makes a key.
 
 4. **Create domain configuration**:
 
@@ -341,6 +344,8 @@ GraphQnA includes both a REST API and Slack bot for easy integration.
 python scripts/run_api.py
 ```
 
+The API does not start without `GRAPHQNA_API_KEY`, see [API_SECURITY.md](API_SECURITY.md).
+
 #### Available Endpoints
 
 - `GET /api/health` - Check service health
@@ -353,6 +358,7 @@ python scripts/run_api.py
 ```bash
 curl -X POST http://localhost:8000/api/query \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: $GRAPHQNA_API_KEY" \
   -d '{
     "query": "What is GraphQnA?",
     "retrieval_method": "hybrid"
@@ -370,7 +376,8 @@ The Slack bot integration allows teams to ask questions directly in Slack channe
 #### Setup and Configuration
 
 ```bash
-# Set environment variables
+# Set environment variables. The bot sends the key of the API with each question
+export GRAPHQNA_API_KEY=your-api-key
 export SLACK_BOT_TOKEN=xoxb-your-bot-token
 export SLACK_APP_TOKEN=xapp-your-app-token
 export SLACK_SIGNING_SECRET=your-signing-secret
@@ -499,6 +506,7 @@ GraphQnA can be configured through environment variables or the `.env` file:
 | `NEO4J_PASSWORD` | Neo4j database password | - |
 | `NEO4J_DATABASE` | Neo4j database name | `neo4j` |
 | `OPENAI_API_KEY` | OpenAI API key | - |
+| `GRAPHQNA_API_KEY` | Key for the REST API, which does not start without it | - |
 | `LLM_MODEL` | OpenAI model to use | `gpt-4o` |
 | `LLM_TEMPERATURE` | Temperature for LLM generation | `0.0` |
 | `LLM_MAX_TOKENS` | Maximum tokens for LLM responses | `2000` |

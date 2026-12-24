@@ -9,8 +9,6 @@ echo "================================="
 # Generate a new API key if needed
 if [[ "$1" == "--new-key" ]]; then
   NEW_API_KEY=$(openssl rand -hex 32)
-  echo "Generated new API key: ${NEW_API_KEY:0:5}..."
-  echo
   echo "Important: Update your .env file with this new API key:"
   echo "GRAPHQNA_API_KEY=$NEW_API_KEY"
   echo
@@ -21,7 +19,7 @@ fi
 # Check if API key is configured
 if grep -q "GRAPHQNA_API_KEY=" .env; then
   API_KEY=$(grep "GRAPHQNA_API_KEY=" .env | cut -d'=' -f2)
-  echo "API key is configured: ${API_KEY:0:5}..."
+  echo "API key is configured"
 else
   echo "Error: GRAPHQNA_API_KEY not found in .env file"
   echo "Run this script with --new-key to generate a new API key"
@@ -64,7 +62,7 @@ echo "4. Enable monitoring for your services"
 echo
 echo "To test API key authentication on your server:"
 echo "curl https://your-server/api/health"
-echo "curl -H \"X-API-Key: $API_KEY\" https://your-server/api/info"
+echo 'curl -H "X-API-Key: $GRAPHQNA_API_KEY" https://your-server/api/info'
 echo
 
 echo "Deployment completed!"

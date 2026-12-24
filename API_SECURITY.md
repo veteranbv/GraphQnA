@@ -26,6 +26,8 @@ The API key is configured in the `.env` file:
 GRAPHQNA_API_KEY=your-api-key-here
 ```
 
+The API does not start without a key. `./secure_deploy.sh --new-key` makes one.
+
 ### Case-Insensitive Comparison
 
 The API performs case-insensitive comparison of API keys, so both the header name and the API key value itself are not case-sensitive:
@@ -56,9 +58,8 @@ The API includes basic rate limiting to prevent abuse:
 
 Security-related events are logged for monitoring purposes:
 
-- Failed authentication attempts (with limited key information)
+- Failed authentication attempts (without the key)
 - Rate limiting events
-- Missing API key configuration warnings
 - Client IP addresses for traceability
 
 ### For Development
