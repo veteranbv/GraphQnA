@@ -398,11 +398,13 @@ def handle_channel_message(event, say, client):
     ]
 
     answer = response.get("answer", "")
+    metadata = response.get("metadata") or {}
     is_unsure = any(phrase.lower() in answer.lower() for phrase in no_info_phrases)
     has_good_answer = not (
         is_unsure
         or "Not applicable:" in answer
-        or (response.get("metadata") or {}).get("error")
+        or metadata.get("not_applicable")
+        or metadata.get("error")
     )
 
     # Only respond if we have a good answer OR we're in an always-respond channel

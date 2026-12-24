@@ -10,6 +10,8 @@ from graphqna.models.response import QueryResponse
 PATH = Path(__file__).resolve().parents[2] / "graphqna/retrieval/hybrid_retriever.py"
 
 NOT_APPLICABLE = "Not applicable: This information is not available."
+TRANSLATED = "Das steht nicht in der Wissensbasis Kiln."
+TEMPLATES = {"not_applicable": "Das steht nicht in der Wissensbasis {domain_name}."}
 ERROR = "Error retrieving answer: Invalid input 'RETURN' (line 1, column 18)"
 
 
@@ -52,7 +54,7 @@ def ask(monkeypatch):
 
     def run(primary, fallback):
         return hybrid.HybridRetriever(
-            settings=SimpleNamespace(domain_name="Kiln", domain_prompts={}),
+            settings=SimpleNamespace(domain_name="Kiln", domain_prompts={}, response_templates=TEMPLATES),
             vector_retriever=retriever("unused"),
             graph_retriever=retriever("unused"),
             enhanced_kg_retriever=retriever(primary),
@@ -73,6 +75,8 @@ def ask(monkeypatch):
         (NOT_APPLICABLE, ERROR, NOT_APPLICABLE),
         (NOT_APPLICABLE, RuntimeError("no connection"), NOT_APPLICABLE),
         (ERROR, NOT_APPLICABLE, NOT_APPLICABLE),
+        (TRANSLATED, "Firing.", "Firing."),
+        (TRANSLATED, ERROR, TRANSLATED),
     ],
 )
 def test_the_best_answer_of_both_methods_is_used(ask, primary, fallback, expected):
