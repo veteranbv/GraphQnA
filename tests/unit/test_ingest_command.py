@@ -23,7 +23,9 @@ class FakePipeline:
         self.seen = []
         FakePipeline.last = self
         self.db = SimpleNamespace(get_database_stats=lambda: {})
-        self.vector_index = SimpleNamespace(get_index_stats=lambda: {})
+        self.vector_index = SimpleNamespace(
+            get_index_stats=lambda: {}, check_settings=lambda: None
+        )
         self.versions = SimpleNamespace(is_stored=lambda document: _version(document) in self.stored)
 
     async def ingest_document(self, file_path, clear_database, advanced_kg):
@@ -196,3 +198,22 @@ def test_skip_existing_without_a_database_is_an_error(ingest, monkeypatch, capsy
     assert ingest("--skip-existing") == 1
     assert capsys.readouterr().out == "Error: no connection\n"
     assert _names() == []
+
+
+@pytest.mark.parametrize("options", [[], ["--clear"], ["--skip-existing"]])
+def test_an_index_with_other_settings_stops_the_run_before_anything_else(
+    ingest, cleared, monkeypatch, capsys, options
+):
+    new = FakePipeline.__init__
+
+    def init(self):
+        def check():
+            raise ValueError("The vector index has 1536 dimensions")
+
+        new(self)
+        self.vector_index.check_settings = check
+
+    monkeypatch.setattr(FakePipeline, "__init__", init)
+    assert ingest(*options) == 1
+    assert capsys.readouterr().out == "Error: The vector index has 1536 dimensions\n"
+    assert _names() == cleared == []

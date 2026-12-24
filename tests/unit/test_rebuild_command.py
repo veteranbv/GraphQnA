@@ -18,7 +18,9 @@ class FakePipeline:
         self.db = SimpleNamespace(
             clear_database=lambda: self.events.append("cleared"), get_database_stats=lambda: {}
         )
-        self.vector_index = SimpleNamespace(get_index_stats=lambda: {})
+        self.vector_index = SimpleNamespace(
+            get_index_stats=lambda: {}, check_settings=lambda: None
+        )
 
     async def ingest_document(self, file_path, clear_database, advanced_kg):
         self.events.append(file_path.name)

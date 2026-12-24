@@ -6,6 +6,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+
 PACKAGE = Path(__file__).resolve().parents[2] / "graphqna"
 SETTINGS = SimpleNamespace(
     neo4j=SimpleNamespace(database="kiln"),
@@ -105,6 +106,48 @@ def test_the_vector_index_uses_the_configured_database(app):
     assert index.batch_upsert_embeddings(["a", "b"], [[1], [2]]) == (2, 2)
     names = ["create_vector_index", "drop_index_if_exists"] + ["upsert_vectors"] * 5
     assert app.calls == [(name, "kiln") for name in names]
+
+
+@pytest.mark.parametrize(
+    "found, problem",
+    [
+        ([], None),
+        ([(3, ["embedding"])], None),
+        ([(3, ["embedding", "year"])], None),
+        ([(None, ["embedding"])], None),  # An index can accept every length
+        ([(2, ["embedding"])], "has 2 dimensions, EMBEDDING_DIMENSIONS is 3"),
+        ([(4, ["embedding"])], "has 4 dimensions, EMBEDDING_DIMENSIONS is 3"),
+        ([(3, ["vector"])], "is for the property vector, EMBEDDING_PROPERTY is embedding"),
+    ],
+)
+def test_the_index_must_fit_the_settings(app, found, problem):
+    asked = []
+
+    def execute_read(query, params):
+        asked.append((query, params))
+        return [
+            {
+                "properties": properties,
+                "options": {"indexConfig": {"vector.dimensions": length} if length else {}},
+            }
+            for length, properties in found
+        ]
+
+    index = app.vector_index.VectorIndex(db=SimpleNamespace(execute_read=execute_read), settings=SETTINGS)
+    if problem is None:
+        index.check_settings()
+    else:
+        with pytest.raises(app.vector_index.VectorIndexError) as error:
+            index.check_settings()
+        assert str(error.value) == (
+            f"The vector index {problem}. To change the index, run "
+            '"python -m graphqna db --reset-vector-index" and ingest all documents again.'
+        )
+    query = (
+        "SHOW INDEXES YIELD name, properties, options WHERE name = $name "
+        "RETURN properties, options"
+    )
+    assert asked == [(query, {"name": "document-chunks"})]
 
 
 def test_the_questions_use_the_configured_database(app):

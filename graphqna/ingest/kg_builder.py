@@ -90,7 +90,7 @@ class KnowledgeGraphBuilder:
         # Default schema (empty means automatic extraction)
         self.schema = None
         
-    def detect_schema(self, text: str) -> Schema:
+    def detect_schema(self, text: str) -> Optional[Schema]:
         """
         Detect schema from text samples.
         
@@ -98,7 +98,7 @@ class KnowledgeGraphBuilder:
             text: Text to analyze for schema detection
             
         Returns:
-            Schema: Detected schema with labels and relationship types
+            Schema: Detected schema with labels and relationship types, None if the model fails
         """
         # Get the schema detection prompt from domain_prompts
         if "schema_detection" in self.domain_prompts:
@@ -146,8 +146,8 @@ class KnowledgeGraphBuilder:
             return formatted_schema
         except Exception as e:
             logger.error(f"Error detecting schema: {str(e)}")
-            # Return a minimal default schema
-            return Schema(labels=["Entity"], relationshipTypes=["RELATES_TO"])
+            # The next document tries again. Until then the model is free to choose the types.
+            return None
 
     def extract_knowledge_graph(self, text: str, schema: Optional[Schema] = None) -> KnowledgeGraph:
         """

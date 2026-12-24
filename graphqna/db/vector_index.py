@@ -76,6 +76,34 @@ class VectorIndex:
             logger.error(f"❌ Error ensuring vector index: {str(e)}")
             return False
             
+    def check_settings(self) -> None:
+        """
+        Check that the index finds new vectors. Neo4j also stores the ones it cannot find.
+        
+        Raises:
+            VectorIndexError: If the index has another length or property than the settings
+        """
+        vector = self.settings.vector
+        query = (
+            "SHOW INDEXES YIELD name, properties, options WHERE name = $name "
+            "RETURN properties, options"
+        )
+        for index in self.db.execute_read(query, {"name": vector.index_name}):
+            dimensions = index["options"]["indexConfig"].get("vector.dimensions", vector.dimensions)
+            if dimensions != vector.dimensions:
+                problem = f"has {dimensions} dimensions, EMBEDDING_DIMENSIONS is {vector.dimensions}"
+            elif vector.embedding_property not in index["properties"]:
+                problem = (
+                    f"is for the property {index['properties'][0]}, "
+                    f"EMBEDDING_PROPERTY is {vector.embedding_property}"
+                )
+            else:
+                continue
+            raise VectorIndexError(
+                f"The vector index {problem}. To change the index, run "
+                "\"python -m graphqna db --reset-vector-index\" and ingest all documents again."
+            )
+            
     def drop_index(self) -> bool:
         """
         Drop the vector index if it exists.

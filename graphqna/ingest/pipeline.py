@@ -135,6 +135,17 @@ class IngestionPipeline:
                     "time_taken": time.time() - start_time,
                 }
             
+        # Do not clear the database or pay for vectors that the index cannot find
+        try:
+            self.vector_index.check_settings()
+        except Exception as e:
+            logger.error(str(e))
+            return {
+                "status": "error",
+                "message": str(e),
+                "time_taken": time.time() - start_time,
+            }
+            
         # Clear database if requested, now that there is something to replace it
         if clear_database:
             logger.info("Clearing database...")
