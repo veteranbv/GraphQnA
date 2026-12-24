@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Union
 from neo4j_graphrag.generation import GraphRAG, RagTemplate
 from neo4j_graphrag.llm import OpenAILLM
 from neo4j_graphrag.retrievers import Text2CypherRetriever
+from neo4j_graphrag.types import RetrieverResultItem
 
 from graphqna.config import Settings, get_settings
 from graphqna.db import Neo4jDatabase
@@ -14,6 +15,7 @@ from graphqna.messages import fill_response_messages
 from graphqna.models.entity import Entity, Relationship
 from graphqna.models.response import KnowledgeGraphQueryResult, QueryResponse
 from graphqna.retrieval.base import BaseRetriever
+from graphqna.sources import plain
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +61,7 @@ class KnowledgeGraphRetriever(BaseRetriever):
             driver=self.db.get_driver(),
             llm=self.llm,
             neo4j_schema=neo4j_schema,
+            result_formatter=self._format_record,
         )
         
         # Create the prompt template for kg retrieval
@@ -85,6 +88,11 @@ class KnowledgeGraphRetriever(BaseRetriever):
             expected_inputs=["context", "query_text"]
         )
         
+    @staticmethod
+    def _format_record(record: Any) -> RetrieverResultItem:
+        """Give the model the whole record, and keep its values for the sources."""
+        return RetrieverResultItem(content=str(record), metadata=plain(record.data()))
+
     def _get_kg_schema(self) -> str:
         """
         Generate a schema description for the knowledge graph based on database inspection.
@@ -267,8 +275,8 @@ class KnowledgeGraphRetriever(BaseRetriever):
             retriever_result = self.kg_retriever.search(query_text=query)
             
             # The result contains the generated Cypher query and its results
-            cypher_query = retriever_result.cypher_query
-            query_results = retriever_result.records
+            cypher_query = retriever_result.metadata.get("cypher", "")
+            query_results = [item.metadata for item in retriever_result.items]
             
             # Format results as a single dictionary
             result = {
@@ -310,7 +318,7 @@ class KnowledgeGraphRetriever(BaseRetriever):
             )
 
             # Run the RAG pipeline
-            rag_result = rag.search(query_text=query)
+            rag_result = rag.search(query_text=query, return_context=True)
             
             # Calculate response time
             response_time = time.time() - start_time
@@ -321,8 +329,11 @@ class KnowledgeGraphRetriever(BaseRetriever):
             raw_results = []
             
             # Extract raw results and generated Cypher query
-            if hasattr(rag_result, "retrieval_context"):
-                for item in rag_result.retrieval_context:
+            cypher_query = ""
+            if rag_result.retriever_result:
+                cypher_query = rag_result.retriever_result.metadata.get("cypher", "")
+                for result in rag_result.retriever_result.items:
+                    item = result.metadata
                     if isinstance(item, dict):
                         # Add to raw results
                         raw_results.append(item)
@@ -343,7 +354,7 @@ class KnowledgeGraphRetriever(BaseRetriever):
             
             # Create KG query result
             kg_result = KnowledgeGraphQueryResult(
-                query=getattr(rag_result, "cypher_query", ""),
+                query=cypher_query,
                 entities=entities,
                 relationships=relationships,
                 raw_results=raw_results

@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Union
 from neo4j_graphrag.generation import GraphRAG, RagTemplate
 from neo4j_graphrag.llm import OpenAILLM
 from neo4j_graphrag.retrievers import VectorRetriever as GraphRAGVectorRetriever
+from neo4j_graphrag.types import RetrieverResultItem
 
 from graphqna.config import Settings, get_settings
 from graphqna.config.settings import DEFAULT_EMBEDDING_DIMENSIONS
@@ -14,6 +15,7 @@ from graphqna.db import Neo4jDatabase
 from graphqna.messages import fill_response_messages
 from graphqna.models.response import QueryResponse, VectorQueryResult
 from graphqna.retrieval.base import BaseRetriever
+from graphqna.sources import chunk_source
 from graphqna.embeddings import require_dimensions
 
 logger = logging.getLogger(__name__)
@@ -123,6 +125,7 @@ class VectorRetriever(BaseRetriever):
             index_name=index_name,  # Use the verified index name
             embedder=self.embedder,
             return_properties=["text", "index"],
+            result_formatter=self._format_record,
             index_dimensions=index_dimensions,  # Pass dimensions to custom retriever
         )
         
@@ -150,6 +153,13 @@ class VectorRetriever(BaseRetriever):
             expected_inputs=["context", "query_text"]
         )
         
+    @staticmethod
+    def _format_record(record: Any) -> RetrieverResultItem:
+        """Give the model the chunk, and keep its values for the sources."""
+        return RetrieverResultItem(
+            content=str(record.get("node")), metadata=chunk_source(record)
+        )
+
     def retrieve(
         self, 
         query: str, 
@@ -182,17 +192,7 @@ class VectorRetriever(BaseRetriever):
                 filters=kwargs.get("filters")
             )
             
-            # Convert to list of dictionaries
-            results = []
-            for item in retriever_results.items:
-                result_dict = {
-                    "text": item.content,
-                    "score": item.metadata.get("score", 0.0),
-                    "chunk_index": item.metadata.get("index"),
-                }
-                results.append(result_dict)
-                
-            return results
+            return [item.metadata for item in retriever_results.items]
         except Exception as e:
             logger.error(f"Error in vector retrieval: {str(e)}")
             # Return empty results on error
@@ -232,24 +232,18 @@ class VectorRetriever(BaseRetriever):
             # Run the RAG pipeline
             rag_result = rag.search(
                 query_text=query, 
-                retriever_config={"top_k": top_k}
+                retriever_config={"top_k": top_k},
+                return_context=True,
             )
             
             # Calculate response time
             response_time = time.time() - start_time
             
             # Convert context to VectorQueryResult objects
-            context = []
-            if hasattr(rag_result, "retrieval_context"):
-                for item in rag_result.retrieval_context:
-                    context.append(
-                        VectorQueryResult(
-                            text=item.get("text", ""),
-                            chunk_index=item.get("index"),
-                            score=item.get("score", 0.0),
-                            metadata={}
-                        )
-                    )
+            context = [
+                VectorQueryResult(**item.metadata)
+                for item in rag_result.retriever_result.items
+            ]
             
             # Create response
             return QueryResponse(

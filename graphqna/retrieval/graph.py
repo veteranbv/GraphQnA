@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Union
 from neo4j_graphrag.generation import GraphRAG, RagTemplate
 from neo4j_graphrag.llm import OpenAILLM
 from neo4j_graphrag.retrievers import VectorCypherRetriever
+from neo4j_graphrag.types import RetrieverResultItem
 
 from graphqna.config import Settings, get_settings
 from graphqna.config.settings import DEFAULT_EMBEDDING_DIMENSIONS
@@ -15,6 +16,7 @@ from graphqna.messages import fill_response_messages
 from graphqna.models.entity import Entity, Relationship
 from graphqna.models.response import GraphQueryResult, QueryResponse
 from graphqna.retrieval.base import BaseRetriever
+from graphqna.sources import graph_source
 from graphqna.embeddings import require_dimensions
 
 logger = logging.getLogger(__name__)
@@ -159,6 +161,7 @@ class GraphRetriever(BaseRetriever):
             index_name=index_name,  # Use the verified index name
             embedder=self.embedder,
             retrieval_query=retrieval_query,
+            result_formatter=self._format_record,
             index_dimensions=index_dimensions,  # Pass dimensions to custom retriever
         )
         
@@ -191,6 +194,11 @@ class GraphRetriever(BaseRetriever):
             expected_inputs=["context", "query_text"]
         )
         
+    @staticmethod
+    def _format_record(record: Any) -> RetrieverResultItem:
+        """Give the model the whole record, and keep its values for the sources."""
+        return RetrieverResultItem(content=str(record), metadata=graph_source(record))
+
     def retrieve(
         self, 
         query: str, 
@@ -223,24 +231,7 @@ class GraphRetriever(BaseRetriever):
                 filters=kwargs.get("filters")
             )
             
-            # Convert to list of dictionaries
-            results = []
-            for item in retriever_results.items:
-                # Extract main content and score
-                content = item.content
-                score = item.metadata.get("score", 0.0)
-                
-                # Create result dictionary
-                result_dict = {
-                    "chunk_text": content.get("chunk_text", ""),
-                    "chunk_index": content.get("chunk_index"),
-                    "score": score,
-                    "entities": content.get("entities", []),
-                    "relationships": content.get("relationships", []),
-                }
-                results.append(result_dict)
-                
-            return results
+            return [item.metadata for item in retriever_results.items]
         except Exception as e:
             logger.error(f"Error in GraphRAG retrieval: {str(e)}")
             # Return empty results on error
@@ -280,7 +271,8 @@ class GraphRetriever(BaseRetriever):
             # Run the RAG pipeline
             rag_result = rag.search(
                 query_text=query, 
-                retriever_config={"top_k": top_k}
+                retriever_config={"top_k": top_k},
+                return_context=True,
             )
             
             # Calculate response time
@@ -288,8 +280,9 @@ class GraphRetriever(BaseRetriever):
             
             # Convert context to GraphQueryResult objects
             context = []
-            if hasattr(rag_result, "retrieval_context"):
-                for item in rag_result.retrieval_context:
+            if rag_result.retriever_result:
+                for result in rag_result.retriever_result.items:
+                    item = result.metadata
                     # Parse entities
                     entities = []
                     for entity_data in item.get("entities", []):
