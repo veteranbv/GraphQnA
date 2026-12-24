@@ -8,7 +8,6 @@ ROOT = Path(__file__).resolve().parents[2]
 MODULE_TO_DIST = {
     "dotenv": "python-dotenv",
     "fastapi": "fastapi",
-    "langchain": "langchain",
     "langchain_core": "langchain-core",
     "langchain_openai": "langchain-openai",
     "neo4j": "neo4j",
@@ -78,4 +77,26 @@ def test_imported_distributions_are_in_both_manifests():
         "langchain_openai, and OpenAIEmbeddings, but listed those "
         "distributions only in requirements.txt. pip install . cannot "
         "import the knowledge-graph builder.\n" + "\n".join(problems)
+    )
+
+
+def test_the_langchain_package_is_not_imported():
+    offenders = []
+    for path in sorted((ROOT / "graphqna").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                names = [node.module or ""]
+            else:
+                continue
+            offenders += [
+                f"{path.relative_to(ROOT)}:{node.lineno} imports {name}"
+                for name in names
+                if name.split(".")[0] == "langchain"
+            ]
+    assert not offenders, (
+        "LangChain 1.x removed langchain.prompts, and importing it stopped the "
+        "API and the CLI from starting. Import from langchain_core or "
+        "langchain_openai instead.\n" + "\n".join(offenders)
     )
