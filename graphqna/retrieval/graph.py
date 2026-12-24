@@ -83,7 +83,8 @@ class GraphRetriever(BaseRetriever):
         
         // Get related entities that are 1-hop away
         OPTIONAL MATCH (entity)-[rel]-(related)
-        WHERE NOT related:Document AND NOT related:Chunk
+        WHERE NOT related:Document AND NOT related:Chunk AND type(rel) <> 'FROM_CHUNK'
+        WITH chunk, score, entity, rel, startNode(rel) AS source, endNode(rel) AS target
         
         // Return all the information in a structured format
         RETURN 
@@ -95,13 +96,13 @@ class GraphRetriever(BaseRetriever):
                 id: elementId(entity)
             }) as entities,
             collect(DISTINCT {
-                source_type: labels(entity),
-                source: properties(entity),
-                source_id: elementId(entity),
+                source_type: labels(source),
+                source: properties(source),
+                source_id: elementId(source),
                 relationship: type(rel),
-                target_type: labels(related),
-                target: properties(related),
-                target_id: elementId(related)
+                target_type: labels(target),
+                target: properties(target),
+                target_id: elementId(target)
             }) as relationships,
             score
         """

@@ -104,72 +104,46 @@ class KnowledgeGraphRetriever(BaseRetriever):
             str: Schema for the Text2Cypher retriever
         """
         try:
-            # Get node labels and their properties from the database
-            node_labels_query = """
-            CALL db.schema.nodeTypeProperties() 
-            YIELD nodeType, propertyName
-            RETURN nodeType, collect(propertyName) as properties
+            # Labels that start with two underscores are internal ones of neo4j-graphrag
+            nodes_query = """
+            CALL db.schema.nodeTypeProperties()
+            YIELD nodeLabels, propertyName, propertyTypes
+            UNWIND nodeLabels AS label
+            WITH DISTINCT label, propertyName AS name, propertyTypes[0] AS type
+            WHERE NOT label STARTS WITH '__' AND NOT name STARTS WITH '__'
+              AND NOT name IN ['embedding', 'text']
+            RETURN label, name, type
+            ORDER BY label, name
             """
-            
-            # Get relationship types from the database
-            rel_types_query = """
-            CALL db.schema.relationshipTypeProperties()
-            YIELD relType, sourceNodeType, targetNodeType, propertyName
-            RETURN 
-                sourceNodeType, 
-                relType, 
-                targetNodeType, 
-                collect(propertyName) as properties
+            relationships_query = """
+            MATCH (a)-[r]->(b)
+            WITH DISTINCT labels(a) AS sources, type(r) AS type, labels(b) AS targets
+            UNWIND sources AS source
+            UNWIND targets AS target
+            WITH DISTINCT source, type, target
+            WHERE NOT source STARTS WITH '__' AND NOT target STARTS WITH '__'
+            RETURN source, type, target
+            ORDER BY source, type, target
             """
-            
             with self.db.session() as session:
-                # Get node labels and properties
-                try:
-                    node_types = session.run(node_labels_query).data()
-                except Exception:
-                    # Fall back to a simpler approach for older Neo4j versions
-                    node_types = self._get_node_types_fallback(session)
-                    
-                # Get relationship types
-                try:
-                    rel_types = session.run(rel_types_query).data()
-                except Exception:
-                    # Fall back to a simpler approach for older Neo4j versions
-                    rel_types = self._get_rel_types_fallback(session)
-            
-            # Build the schema string
+                properties = session.run(nodes_query).data()
+                relationships = session.run(relationships_query).data()
+
+            nodes: Dict[str, Dict[str, str]] = {}
+            for row in properties:
+                type_name = row["type"].upper()
+                type_name = {"LONG": "INTEGER", "DOUBLE": "FLOAT"}.get(type_name, type_name)
+                nodes.setdefault(row["label"], {}).setdefault(row["name"], type_name)
+
             schema = "Node properties:\n"
-            
-            # Add node properties
-            for node in node_types:
-                node_type = node.get("nodeType", "").replace(":`", "").replace("`", "")
-                # Skip internal node types
-                if node_type.startswith("__") or not node_type:
-                    continue
-                    
-                properties = node.get("properties", [])
-                # Format properties with type
-                prop_list = []
-                for prop in properties:
-                    if prop not in ["embedding", "text"] and not prop.startswith("__"):
-                        prop_list.append(f"{prop}: STRING")
-                        
-                if prop_list:
-                    schema += f"{node_type} {{{', '.join(prop_list)}}}\n"
-            
-            # Add relationships
+            for label, types in nodes.items():
+                listed = ", ".join(f"{name}: {type_name}" for name, type_name in types.items())
+                schema += f"{label} {{{listed}}}\n"
+
             schema += "\nThe relationships:\n"
-            for rel in rel_types:
-                source = rel.get("sourceNodeType", "").replace(":`", "").replace("`", "")
-                target = rel.get("targetNodeType", "").replace(":`", "").replace("`", "")
-                rel_type = rel.get("relType", "")
-                
-                # Skip internal node types
-                if source.startswith("__") or target.startswith("__") or not source or not target:
-                    continue
-                    
-                schema += f"(:{source})-[:{rel_type}]->(:{target})\n"
-                
+            for row in relationships:
+                schema += f"(:{row['source']})-[:{row['type']}]->(:{row['target']})\n"
+
             return schema
             
         except Exception as e:
@@ -195,67 +169,7 @@ class KnowledgeGraphRetriever(BaseRetriever):
             (:Feature)-[:PART_OF]->(:Feature)
             (:Chunk)-[:NEXT_CHUNK]->(:Chunk)
             """)
-            
-    def _get_node_types_fallback(self, session) -> List[Dict[str, Any]]:
-        """Fallback method to get node types and properties"""
-        result = []
-        
-        # Get all node labels
-        labels = session.run("CALL db.labels()").data()
-        
-        for label_record in labels:
-            label = label_record.get("label")
-            if label:
-                # For each label, get a sample node and its properties
-                properties_query = f"""
-                MATCH (n:`{label}`) 
-                RETURN keys(n) as properties 
-                LIMIT 1
-                """
-                
-                properties_result = session.run(properties_query).data()
-                properties = properties_result[0].get("properties", []) if properties_result else []
-                
-                result.append({
-                    "nodeType": label,
-                    "properties": properties
-                })
-                
-        return result
-        
-    def _get_rel_types_fallback(self, session) -> List[Dict[str, Any]]:
-        """Fallback method to get relationship types"""
-        result = []
-        
-        # Get relationship types
-        rel_types = session.run("CALL db.relationshipTypes()").data()
-        
-        for rel_record in rel_types:
-            rel_type = rel_record.get("relationshipType")
-            if rel_type:
-                # For each relationship type, get a sample and its connected nodes
-                rel_query = f"""
-                MATCH (a)-[r:`{rel_type}`]->(b)
-                RETURN labels(a) as source, labels(b) as target, keys(r) as properties
-                LIMIT 1
-                """
-                
-                rel_result = session.run(rel_query).data()
-                
-                if rel_result:
-                    source = rel_result[0].get("source", [])[0] if rel_result[0].get("source") else ""
-                    target = rel_result[0].get("target", [])[0] if rel_result[0].get("target") else ""
-                    properties = rel_result[0].get("properties", [])
-                    
-                    result.append({
-                        "sourceNodeType": source,
-                        "relType": rel_type,
-                        "targetNodeType": target,
-                        "properties": properties
-                    })
-                
-        return result
-        
+
     def retrieve(
         self, 
         query: str, 
