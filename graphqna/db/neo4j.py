@@ -1,6 +1,7 @@
 """Neo4j database interface with connection management and error handling."""
 
 import logging
+import threading
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Union, Generator, Callable, TypeVar, cast
 
@@ -55,6 +56,7 @@ class Neo4jDatabase:
     _instance = None
     _driver = None
     _async_driver = None
+    _lock = threading.RLock()
     
     def is_connected(self) -> bool:
         """
@@ -87,12 +89,13 @@ class Neo4jDatabase:
 
     def __new__(cls, settings: Optional[Settings] = None):
         """Implement Singleton pattern."""
-        if cls._instance is None:
-            cls._instance = super(Neo4jDatabase, cls).__new__(cls)
-            cls._settings = settings or get_settings()
-            cls._driver = None
-            cls._async_driver = None
-        return cls._instance
+        with cls._lock:
+            if cls._instance is None:
+                cls._settings = settings or get_settings()
+                cls._driver = None
+                cls._async_driver = None
+                cls._instance = super(Neo4jDatabase, cls).__new__(cls)
+            return cls._instance
 
     def connect(self) -> Driver:
         """
@@ -104,19 +107,20 @@ class Neo4jDatabase:
         Raises:
             ConnectionError: If connection fails
         """
-        if self._driver is None:
-            try:
-                self._driver = GraphDatabase.driver(
-                    self._settings.neo4j.uri,
-                    auth=(self._settings.neo4j.username, self._settings.neo4j.password),
-                )
-                # Verify connectivity
-                self._driver.verify_connectivity()
-                logger.info("✅ Successfully connected to Neo4j database")
-            except Exception as e:
-                logger.error(f"❌ Failed to connect to Neo4j database: {str(e)}")
-                raise ConnectionError(f"Failed to connect to Neo4j: {str(e)}") from e
-        return self._driver
+        with self._lock:
+            if self._driver is None:
+                try:
+                    self._driver = GraphDatabase.driver(
+                        self._settings.neo4j.uri,
+                        auth=(self._settings.neo4j.username, self._settings.neo4j.password),
+                    )
+                    # Verify connectivity
+                    self._driver.verify_connectivity()
+                    logger.info("✅ Successfully connected to Neo4j database")
+                except Exception as e:
+                    logger.error(f"❌ Failed to connect to Neo4j database: {str(e)}")
+                    raise ConnectionError(f"Failed to connect to Neo4j: {str(e)}") from e
+            return self._driver
 
     async def connect_async(self) -> AsyncDriver:
         """
