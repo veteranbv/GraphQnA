@@ -14,7 +14,7 @@ class QueryRequest(BaseModel):
         "hybrid", description="Method used for retrieval (vector, graphrag, kg, enhanced_kg, hybrid)"
     )
     top_k: Optional[int] = Field(None, description="Number of results to retrieve")
-    max_tokens: Optional[int] = Field(None, description="Maximum tokens for response")
+    max_tokens: Optional[int] = Field(None, description="Accepted, but has no effect: answers are not limited")
     
 
 class HealthResponse(BaseModel):
