@@ -72,9 +72,11 @@ def test_a_document_is_stored_when_there_is_only_this_version(stored):
     [[(query, params)]] = db.transactions
     assert query == (
         "MATCH (d:Document {source: $source}) "
-        "RETURN count(d) = 1 AND collect(properties(d).checksum) = [$checksum] AS stored"
+        "RETURN count(d) = 1 AND collect(properties(d).checksum) = [$checksum] AND sum(COUNT { "
+        # A backup has no embeddings, and --skip-existing skipped every restored document
+        "(d)<-[:PART_OF_DOCUMENT]-(chunk) WHERE properties(chunk)[$embedding] IS NULL }) = 0 AS stored"
     )
-    assert params == {"source": "a.md", "checksum": _checksum()}
+    assert params == {"source": "a.md", "checksum": _checksum(), "embedding": "embedding"}
 
 
 def test_the_text_and_the_settings_make_the_version():
