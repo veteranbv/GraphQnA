@@ -119,13 +119,21 @@ class DocumentVersions:
         Check whether this text, and no other version of the document, is in the database.
 
         Other settings for the embeddings or the chunks make it another version, because a
-        search with these settings does not find the stored chunks.
+        search with these settings does not find the stored chunks. It also does not find them
+        after a backup was restored, because the embeddings are not in it.
         """
+        graph = self.settings.graph
         query = f"""
-        MATCH (d:{self.settings.graph.document_label} {{source: $source}})
-        RETURN count(d) = 1 AND collect(properties(d).checksum) = [$checksum] AS stored
+        MATCH (d:{graph.document_label} {{source: $source}})
+        RETURN count(d) = 1 AND collect(properties(d).checksum) = [$checksum] AND sum(COUNT {{
+            (d)<-[:{graph.part_of_document_rel}]-(chunk) WHERE properties(chunk)[$embedding] IS NULL
+        }}) = 0 AS stored
         """
-        params = {"source": document.metadata.source, "checksum": self._checksum(document)}
+        params = {
+            "source": document.metadata.source,
+            "checksum": self._checksum(document),
+            "embedding": self.settings.vector.embedding_property,
+        }
         return self.db.execute_read(query, params)[0]["stored"]
 
     def start(self, version: str, relationships: List[str]) -> None:

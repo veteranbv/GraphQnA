@@ -463,7 +463,7 @@ python -m graphqna db --backup output/database_backup.cypher
 
 # Restore it into an empty database. Embeddings are not in the backup, so the
 # vector, graphrag and hybrid methods cannot search the restored data. To use
-# them, ingest your documents into an empty database instead.
+# them, ingest your documents again from the same paths.
 cypher-shell -f output/database_backup.cypher
 ```
 

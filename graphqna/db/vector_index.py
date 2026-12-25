@@ -84,11 +84,7 @@ class VectorIndex:
             VectorIndexError: If the index has another length or property than the settings
         """
         vector = self.settings.vector
-        query = (
-            "SHOW INDEXES YIELD name, properties, options WHERE name = $name "
-            "RETURN properties, options"
-        )
-        for index in self.db.execute_read(query, {"name": vector.index_name}):
+        for index in self._find_indexes()[:1]:
             dimensions = index["options"]["indexConfig"].get("vector.dimensions", vector.dimensions)
             if dimensions != vector.dimensions:
                 problem = f"has {dimensions} dimensions, EMBEDDING_DIMENSIONS is {vector.dimensions}"
@@ -104,17 +100,38 @@ class VectorIndex:
                 "\"python -m graphqna db --reset-vector-index\" and ingest all documents again."
             )
             
+    def _find_indexes(self) -> List[Dict[str, Any]]:
+        """
+        Find the index with the configured name, and the one that takes its place.
+        
+        Neo4j has only one vector index for a label and a property. If it has another name,
+        CREATE VECTOR INDEX ... IF NOT EXISTS does nothing, and the search uses the old index.
+        """
+        query = (
+            "SHOW INDEXES YIELD name, type, entityType, labelsOrTypes, properties, options "
+            "WHERE name = $name OR (type = 'VECTOR' AND entityType = 'NODE' "
+            "AND labelsOrTypes = [$label] AND properties = [$property]) "
+            "RETURN name, properties, options ORDER BY name = $name DESC"
+        )
+        params = {
+            "name": self.settings.vector.index_name,
+            "label": self.settings.graph.chunk_label,
+            "property": self.settings.vector.embedding_property,
+        }
+        return self.db.execute_read(query, params)
+        
     def drop_index(self) -> bool:
         """
-        Drop the vector index if it exists.
+        Drop the vector index if it exists, also when it has another name.
         
         Returns:
             bool: True if index was dropped or didn't exist, False on error
         """
         try:
-            index_name = self.settings.vector.index_name
-            drop_index_if_exists(self.db.get_driver(), index_name, neo4j_database=self.settings.neo4j.database)
-            logger.info(f"Vector index '{index_name}' dropped")
+            for index in self._find_indexes():
+                index_name = index["name"]
+                drop_index_if_exists(self.db.get_driver(), index_name, neo4j_database=self.settings.neo4j.database)
+                logger.info(f"Vector index '{index_name}' dropped")
             return True
         except Exception as e:
             logger.error(f"❌ Error dropping vector index: {str(e)}")
