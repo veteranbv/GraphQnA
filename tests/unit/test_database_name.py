@@ -40,6 +40,9 @@ class Database:
     def session(self):
         return nullcontext(Session())
 
+    def execute_read(self, query, params):
+        return [{"name": "document-chunks"}]
+
 
 @pytest.fixture
 def app(monkeypatch):
@@ -118,6 +121,8 @@ def test_the_vector_index_uses_the_configured_database(app):
         ([(2, ["embedding"])], "has 2 dimensions, EMBEDDING_DIMENSIONS is 3"),
         ([(4, ["embedding"])], "has 4 dimensions, EMBEDDING_DIMENSIONS is 3"),
         ([(3, ["vector"])], "is for the property vector, EMBEDDING_PROPERTY is embedding"),
+        # The search uses the first one, which has the configured name
+        ([(3, ["embedding"]), (2, ["embedding"])], None),
     ],
 )
 def test_the_index_must_fit_the_settings(app, found, problem):
@@ -144,10 +149,53 @@ def test_the_index_must_fit_the_settings(app, found, problem):
             '"python -m graphqna db --reset-vector-index" and ingest all documents again.'
         )
     query = (
-        "SHOW INDEXES YIELD name, properties, options WHERE name = $name "
-        "RETURN properties, options"
+        "SHOW INDEXES YIELD name, type, entityType, labelsOrTypes, properties, options "
+        "WHERE name = $name OR (type = 'VECTOR' AND entityType = 'NODE' "
+        "AND labelsOrTypes = [$label] AND properties = [$property]) "
+        "RETURN name, properties, options ORDER BY name = $name DESC"
     )
-    assert asked == [(query, {"name": "document-chunks"})]
+    assert asked == [(query, {"name": "document-chunks", "label": "Chunk", "property": "embedding"})]
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        {"old-chunks": ("Chunk", "embedding", 2)},
+        {"document-chunks": ("Chunk", "embedding", 2)},
+        {"document-chunks": ("Chunk", "vector", 3), "old-chunks": ("Chunk", "embedding", 2)},
+    ],
+)
+def test_a_reset_replaces_the_index_that_the_search_uses(app, monkeypatch, old):
+    """With a new VECTOR_INDEX_NAME, the old index stayed, and the reset reported success."""
+    others = {"pages": ("Page", "embedding", 2), "years": ("Chunk", "year", 2)}
+    indexes = {**others, **old}
+
+    def execute_read(query, params):
+        found = [
+            {"name": name, "properties": [key], "options": {"indexConfig": {"vector.dimensions": length}}}
+            for name, (label, key, length) in indexes.items()
+            if name == params["name"] or (label, key) == (params["label"], params["property"])
+        ]
+        return sorted(found, key=lambda index: index["name"] != params["name"])
+
+    def create(driver, name, label, embedding_property, dimensions, **kwargs):
+        # Like IF NOT EXISTS in Neo4j: there is only one index for a label and a property
+        if name not in indexes and (label, embedding_property) not in [index[:2] for index in indexes.values()]:
+            indexes[name] = (label, embedding_property, dimensions)
+
+    monkeypatch.setattr(app.vector_index, "create_vector_index", create)
+    monkeypatch.setattr(
+        app.vector_index, "drop_index_if_exists", lambda driver, name, **kwargs: indexes.pop(name, None)
+    )
+    db = SimpleNamespace(
+        execute_read=execute_read, check_index_exists=indexes.__contains__, get_driver=lambda: "driver"
+    )
+    index = app.vector_index.VectorIndex(db=db, settings=SETTINGS)
+    with pytest.raises(app.vector_index.VectorIndexError):
+        index.check_settings()
+    assert index.drop_index() and index.ensure_index_exists()
+    assert indexes == {**others, "document-chunks": ("Chunk", "embedding", 3)}
+    index.check_settings()
 
 
 def test_the_questions_use_the_configured_database(app):
