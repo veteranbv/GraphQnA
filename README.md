@@ -517,7 +517,7 @@ GraphQnA can be configured through environment variables or the `.env` file:
 | `GRAPHQNA_API_KEY` | Key for the REST API, which does not start without it | - |
 | `LLM_MODEL` | OpenAI model to use | `gpt-4o` |
 | `LLM_TEMPERATURE` | Temperature for LLM generation | `0.0` |
-| `LLM_MAX_TOKENS` | Maximum tokens for LLM responses | `2000` |
+| `LLM_MAX_TOKENS` | Maximum tokens per chunk when `neo4j-graphrag` extracts the graph during `ingest`. It does not limit answers | `2000` |
 | `EMBEDDING_MODEL` | Embedding model to use | `text-embedding-3-large` |
 | `EMBEDDING_DIMENSIONS` | Dimensions of embedding vectors | `3072` |
 | `CHUNK_SIZE` | Text chunk size for processing | `1000` |

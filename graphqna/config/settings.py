@@ -86,7 +86,7 @@ class LLMSettings(BaseModel):
         DEFAULT_EMBEDDING_MODEL, description="Embedding model name"
     )
     temperature: float = Field(0.0, description="LLM temperature")
-    max_tokens: int = Field(2000, description="Maximum tokens for LLM response")
+    max_tokens: int = Field(2000, description="Maximum tokens per chunk for the neo4j-graphrag extraction; does not limit answers")
 
 
 class VectorSettings(BaseModel):
